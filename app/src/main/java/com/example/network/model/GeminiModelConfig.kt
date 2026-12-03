@@ -31,7 +31,8 @@ enum class GeminiModelMode {
  * DEDICATED SOLELY TO REAL-TIME VOICE STREAMING (Do not use for UI agent REST tasks).
  */
 object GeminiLiveModels {
-    const val FAST = "gemini-3.8-live"
+    const val FAST = "gemini-4-live"
+    const val LEGACY_FAST = "gemini-3.8-live"
     const val DEEP = "gemini-3.8-live-extended-thinking"
     const val FALLBACK = "gemini-3.1-flash-live-preview"
 
@@ -86,7 +87,8 @@ object UiAgentModels {
         "gemini-1.5-pro-latest",
         "gemini-1.0-pro",
         // Live voice models must never be used for REST generateContent UI agent:
-        "gemini-3.8-live",
+        GeminiLiveModels.FAST,
+        GeminiLiveModels.LEGACY_FAST,
         "gemini-3.1-flash-live-preview"
     )
 

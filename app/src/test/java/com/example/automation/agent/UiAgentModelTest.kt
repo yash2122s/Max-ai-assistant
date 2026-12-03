@@ -35,7 +35,7 @@ class UiAgentModelTest {
         assertEquals("gemini-3.5-flash", GeminiUiAgentProvider.FALLBACK_MODEL)
 
         // Verify Live voice models remain isolated and distinct
-        assertEquals("gemini-3.8-live", GeminiLiveModels.FAST)
+        assertEquals("gemini-4-live", GeminiLiveModels.FAST)
         assertEquals("gemini-3.8-live-extended-thinking", GeminiLiveModels.DEEP)
         assertNotEquals(GeminiLiveModels.FAST, UiAgentModels.GEMINI_UI_AGENT_DEFAULT)
     }

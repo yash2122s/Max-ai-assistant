@@ -11,10 +11,10 @@ class GeminiWebSocketClientUnitTest {
 
     @Test
     fun testSanitizeModelName_DefaultsToGemini38Live() {
-        assertEquals("gemini-3.8-live", GeminiWebSocketClient.sanitizeModelName(""))
-        assertEquals("gemini-3.8-live", GeminiWebSocketClient.sanitizeModelName("   "))
-        assertEquals("gemini-3.8-live", GeminiWebSocketClient.sanitizeModelName("Auto"))
-        assertEquals("gemini-3.8-live", GeminiWebSocketClient.sanitizeModelName("auto"))
+        assertEquals("gemini-4-live", GeminiWebSocketClient.sanitizeModelName(""))
+        assertEquals("gemini-4-live", GeminiWebSocketClient.sanitizeModelName("   "))
+        assertEquals("gemini-4-live", GeminiWebSocketClient.sanitizeModelName("Auto"))
+        assertEquals("gemini-4-live", GeminiWebSocketClient.sanitizeModelName("auto"))
     }
 
     @Test
@@ -31,7 +31,8 @@ class GeminiWebSocketClientUnitTest {
     }
 
     @Test
-    fun testScreenActionsRequireExactGemini38FastLiveModel() {
+    fun testScreenActionsRequireSupportedFastLiveModel() {
+        assertTrue(GeminiWebSocketClient.requiresFastLiveModel(GeminiLiveModels.LEGACY_FAST, "click_element"))
         assertTrue(
             GeminiWebSocketClient.requiresFastLiveModel(
                 GeminiLiveModels.FAST,
@@ -112,7 +113,7 @@ class GeminiWebSocketClientUnitTest {
             onExecuteAutomation = { "" }
         )
 
-        assertEquals("gemini-3.8-live", GeminiWebSocketClient.DEFAULT_LIVE_MODEL)
+        assertEquals("gemini-4-live", GeminiWebSocketClient.DEFAULT_LIVE_MODEL)
         assertEquals("gemini-3.1-flash-live-preview", GeminiWebSocketClient.FALLBACK_LIVE_MODEL)
         assertEquals(ConnectionState.DISCONNECTED, client.currentState)
         assertFalse(client.isConnected())

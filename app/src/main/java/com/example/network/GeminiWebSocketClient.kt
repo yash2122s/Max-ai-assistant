@@ -125,7 +125,8 @@ class GeminiWebSocketClient(
             functionName in liveScreenActionNames
 
         internal fun requiresFastLiveModel(modelName: String, functionName: String): Boolean =
-            isLiveScreenAction(functionName) && modelName == GeminiLiveModels.FAST
+            isLiveScreenAction(functionName) &&
+                (modelName == GeminiLiveModels.FAST || modelName == GeminiLiveModels.LEGACY_FAST)
 
         internal fun buildLiveModelRequiredResult(functionName: String, activeModelName: String): String =
             Gson().toJson(linkedMapOf(
@@ -136,7 +137,7 @@ class GeminiWebSocketClient(
                 "functionName" to functionName,
                 "requiredModel" to GeminiLiveModels.FAST,
                 "activeModel" to activeModelName,
-                "reason" to "UI automation from Gemini Live requires the exact ${GeminiLiveModels.FAST} model."
+                "reason" to "UI automation from Gemini Live requires a supported fast Live model."
             ))
 
         internal fun buildScreenContinuationPayload(
@@ -181,6 +182,7 @@ class GeminiWebSocketClient(
         if (sanitized != DEFAULT_LIVE_MODEL) {
             candidates.add(DEFAULT_LIVE_MODEL)
         }
+        candidates.add(GeminiLiveModels.LEGACY_FAST)
         if (sanitized != FALLBACK_LIVE_MODEL && DEFAULT_LIVE_MODEL != FALLBACK_LIVE_MODEL) {
             candidates.add(FALLBACK_LIVE_MODEL)
         }

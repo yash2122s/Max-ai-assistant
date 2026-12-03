@@ -21,7 +21,7 @@ class GeminiDualModelSessionTest {
 
     @Test
     fun testGeminiLiveModels_ConstantsCorrect() {
-        assertEquals("gemini-3.8-live", GeminiLiveModels.FAST)
+        assertEquals("gemini-4-live", GeminiLiveModels.FAST)
         assertEquals("gemini-3.8-live-extended-thinking", GeminiLiveModels.DEEP)
         assertEquals("gemini-3.1-flash-live-preview", GeminiLiveModels.FALLBACK)
     }
@@ -39,9 +39,9 @@ class GeminiDualModelSessionTest {
 
     @Test
     fun testGeminiLiveModels_ModelForMode() {
-        assertEquals("gemini-3.8-live", GeminiLiveModels.modelFor(GeminiModelMode.FAST))
+        assertEquals("gemini-4-live", GeminiLiveModels.modelFor(GeminiModelMode.FAST))
         assertEquals("gemini-3.8-live-extended-thinking", GeminiLiveModels.modelFor(GeminiModelMode.DEEP))
-        assertEquals("gemini-3.8-live", GeminiLiveModels.modelFor(GeminiModelMode.AUTO))
+        assertEquals("gemini-4-live", GeminiLiveModels.modelFor(GeminiModelMode.AUTO))
     }
 
     @Test
@@ -61,7 +61,7 @@ class GeminiDualModelSessionTest {
         val mode = router.selectMode(quickVoiceTurn)
         assertEquals(GeminiModelMode.FAST, mode)
         val model = router.modelFor(mode)
-        assertEquals("gemini-3.8-live", model)
+        assertEquals("gemini-4-live", model)
     }
 
     @Test

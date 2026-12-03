@@ -588,7 +588,7 @@ class DynamicHudOverlayView @JvmOverloads constructor(
 
                 textPaint.color = colorTextSecondary
                 textPaint.textSize = 11f * density
-                canvas.drawText("Gemini 3.8 Live reasoning engine", padX, midY + 26f * density, textPaint)
+                canvas.drawText("Gemini Live reasoning engine", padX, midY + 26f * density, textPaint)
             }
             is HudState.ExecutingTool -> {
                 textPaint.color = colorWarning
@@ -686,7 +686,7 @@ class DynamicHudOverlayView @JvmOverloads constructor(
         curY += 26f * density
         textPaint.color = colorTextSecondary
         textPaint.textSize = 11.5f * density
-        canvas.drawText("Model: Gemini 3.8 Live", padX, curY, textPaint)
+        canvas.drawText("Model: Gemini Live", padX, curY, textPaint)
 
         curY += 20f * density
         val state = currentState

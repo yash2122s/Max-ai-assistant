@@ -49,6 +49,14 @@ class LiveProtocolRegressionTest {
         assertFalse(events.joinToString().contains("PRIVATE_REASONING_SENTINEL"))
     }
 
+    @Test fun gemini4FastUsesAudioWithoutLegacyThinkingBudget() {
+        val setup = JSONObject(client(preferredModel = "gemini-4-live").buildSetupMessage()).getJSONObject("setup")
+        assertEquals("models/gemini-4-live", setup.getString("model"))
+        val config = setup.getJSONObject("generationConfig")
+        assertEquals("AUDIO", config.getJSONArray("responseModalities").getString(0))
+        assertFalse(config.has("thinkingConfig"))
+    }
+
     @Test fun setupUsesEveryThinkingLevelAndNonblockingDeclarations() {
         LiveThinkingLevel.entries.forEach { level ->
             val setup = JSONObject(client(level = level).buildSetupMessage()).getJSONObject("setup")

@@ -227,8 +227,8 @@ class PromptBuilderUnitTest {
         val instruction = PromptBuilder.buildSystemInstruction("TE")
 
         assertTrue(
-            "Must identify Gemini 3.8 Live as the sole UI task reasoner",
-            instruction.contains("Gemini 3.8 Live is the sole UI task reasoner")
+            "Must identify Gemini Live as the sole UI task reasoner",
+            instruction.contains("Gemini Live is the sole UI task reasoner")
         )
         assertTrue(
             "Must require fresh post-action screen observations",

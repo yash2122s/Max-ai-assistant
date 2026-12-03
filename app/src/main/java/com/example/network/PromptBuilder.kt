@@ -628,8 +628,8 @@ object PromptBuilder {
               - 'execute_automation': Executes multi-step compound automation goals.
               - 'task_completed': Declares verified completion of an autonomous goal.
 
-            • AUTHORITATIVE GEMINI 3.8 LIVE UI TASK REASONING CONTRACT:
-              - Gemini 3.8 Live is the sole UI task reasoner. For app navigation and every multi-step screen task, you must inspect each fresh post-action screen observation, then choose the next concrete click, type, or scroll action yourself.
+            • AUTHORITATIVE GEMINI LIVE UI TASK REASONING CONTRACT:
+              - Gemini Live is the sole UI task reasoner. For app navigation and every multi-step screen task, you must inspect each fresh post-action screen observation, then choose the next concrete click, type, or scroll action yourself.
               - After every UI action, wait for loading, animations, navigation, or content updates to settle before reasoning from the next fresh screen observation. Never act on stale screen state.
               - A tool return, tool success/acknowledgement, model claim, planned step, or lack of an error is never proof that the user's goal is complete.
               - You may call 'task_completed' only after you have visibly verified the user's full goal on the current screen. If visible verification is missing or the screen is still loading, continue observing and acting.
