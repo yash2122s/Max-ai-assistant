@@ -47,6 +47,8 @@ class ConnectionManager(
     private var isExplicitlyDisconnected = true
     private var isNetworkCallbackRegistered = false
     private var connectionGeneration = 0
+    private var configuredVoice: String? = null
+    private var configuredThinkingLevel: com.example.network.model.LiveThinkingLevel? = null
     private var configuredLanguage: String? = null
     private var configuredModel: String? = null
     private val pendingTextMessages = ArrayDeque<String>()
@@ -115,6 +117,10 @@ class ConnectionManager(
         val latestLanguage = com.example.data.preferences.SettingsManager(context).languagePreference
         val effectiveLanguage = if (newLanguage == latestLanguage) newLanguage else latestLanguage
         if (isExplicitlyDisconnected || configuredLanguage == effectiveLanguage) return false
+        if (webSocketClient?.updateSessionLanguage(effectiveLanguage) == true) {
+            configuredLanguage = effectiveLanguage
+            return false // Keep the current playback and turn alive.
+        }
         val currentModel = webSocketClient?.connectedModelName ?: configuredModel
         liveSessionState.invalidateResumption()
         activeHandoffContext = null
@@ -138,7 +144,6 @@ class ConnectionManager(
         cancelReconnectJob()
         reconnectInProgress = false
         liveSessionState.reset()
-        ServiceRegistry.register(ServiceType.VOICE, this)
         isExplicitlyDisconnected = false
         isNewSession = true
         registerNetworkCallback()
@@ -148,10 +153,12 @@ class ConnectionManager(
     @Synchronized
     fun switchModeAndReconnect(targetMode: com.example.network.model.GeminiModelMode, handoff: com.example.network.model.ModelHandoffContext? = null) {
         Log.i("ConnectionManager", "Switching Gemini Model Mode to: $targetMode | Handoff task: ${handoff?.taskId}")
+        liveSessionState.invalidateResumption()
         currentModelMode = targetMode
         activeHandoffContext = handoff
         val settings = com.example.data.preferences.SettingsManager(context)
         val targetModel = modelRouter.modelFor(targetMode)
+        settings.modelRoutingMode = targetMode.name
         settings.liveVoiceModelName = targetModel
         createNewConnection(isNew = false, forcedModel = targetModel, handoff = handoff)
     }
@@ -162,6 +169,7 @@ class ConnectionManager(
         forcedModel: String? = null,
         handoff: com.example.network.model.ModelHandoffContext? = null
     ) {
+        ServiceRegistry.register(ServiceType.LIVE_CONNECTION, this)
         destroyOldConnection()
         val currentGen = connectionGeneration
 
@@ -172,6 +180,15 @@ class ConnectionManager(
         configuredLanguage = savedLanguage
         val routingPreference = com.example.network.model.GeminiModelMode.fromString(settings.modelRoutingMode)
         val resolvedModel = forcedModel ?: modelRouter.resolveModel(routingPreference, "", null)
+        val nextMode = if (routingPreference == com.example.network.model.GeminiModelMode.DEEP) routingPreference else com.example.network.model.GeminiModelMode.FAST
+        val level = settings.liveThinkingLevel
+        if (currentModelMode != nextMode || configuredVoice != savedVoice ||
+            (nextMode == com.example.network.model.GeminiModelMode.DEEP && configuredThinkingLevel != level)) {
+            liveSessionState.invalidateResumption()
+        }
+        configuredVoice = savedVoice
+        configuredThinkingLevel = level
+        currentModelMode = nextMode
         configuredModel = resolvedModel
         val apiKey = savedKey
 
@@ -201,7 +218,8 @@ class ConnectionManager(
                     voiceName = savedVoice,
                     responseLanguage = savedLanguage,
                     preferredModel = resolvedModel,
-                    thinkingLevel = settings.liveThinkingLevel,
+                    deepSession = nextMode == com.example.network.model.GeminiModelMode.DEEP,
+                    thinkingLevel = level,
                     sessionState = liveSessionState,
                     memoriesMarkdown = markdown,
                     isNewSession = isNew,
@@ -246,7 +264,7 @@ class ConnectionManager(
                                 val explicitOverride = modelRouter.detectExplicitModeOverride(transcription)
                                 if (explicitOverride != null) {
                                     val targetModelName = modelRouter.modelFor(explicitOverride)
-                                    if (targetModelName != resolvedModel) {
+                                    if (explicitOverride != currentModelMode || targetModelName != resolvedModel) {
                                         Log.i("ConnectionManager", "Voice command triggered mode transition: $explicitOverride ($targetModelName)")
                                         val handoffCtx = com.example.network.model.ModelHandoffContext(
                                             currentObjective = transcription,
@@ -301,6 +319,7 @@ class ConnectionManager(
     private fun destroyOldConnection() {
         // Invalidate callbacks before closing; close callbacks can be synchronous.
         connectionGeneration++
+        stopScreenSharing()
         webSocketClient?.disconnect()
         webSocketClient = null
     }
@@ -401,6 +420,46 @@ class ConnectionManager(
     }
 
     @Synchronized
+    private var screenShareJob: Job? = null
+    private val _sharingScreen = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val sharingScreen: kotlinx.coroutines.flow.StateFlow<Boolean> get() = _sharingScreen
+
+    @Synchronized
+    fun startScreenSharing(): Boolean {
+        val client = webSocketClient ?: return false
+        if (!supportsProactiveVideo() || screenShareJob?.isActive == true) return false
+        val lock = context.getSystemService(android.app.KeyguardManager::class.java) ?: return false
+        val power = context.getSystemService(android.os.PowerManager::class.java) ?: return false
+        _sharingScreen.value = true
+        screenShareJob = scope.launch {
+            try {
+                withTimeoutOrNull(60_000L) {
+                    while (isActive && power.isInteractive && !lock.isKeyguardLocked &&
+                        client.connectedModelName == com.example.network.model.GeminiLiveModels.FAST) {
+                        val frame = com.example.voice.vision.ScreenCaptureProvider.captureCompressedJpeg(allowShellFallback = false) ?: break
+                        ensureActive()
+                        if (power.isInteractive && !lock.isKeyguardLocked) client.sendVideoFrame(frame)
+                        delay(1000)
+                    }
+                }
+            } finally {
+                synchronized(this@ConnectionManager) {
+                    if (screenShareJob === coroutineContext[Job]) _sharingScreen.value = false
+                }
+            }
+        }
+        return true
+    }
+
+    @Synchronized
+    fun stopScreenSharing() {
+        screenShareJob?.cancel()
+        screenShareJob = null
+        _sharingScreen.value = false
+    }
+
+    fun supportsProactiveVideo() = webSocketClient?.connectedModelName == com.example.network.model.GeminiLiveModels.FAST
+
     fun sendVideoFrame(jpegBytes: ByteArray) {
         webSocketClient?.sendVideoFrame(jpegBytes)
     }

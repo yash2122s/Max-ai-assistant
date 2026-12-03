@@ -18,8 +18,9 @@ class LiveProtocolRegressionTest {
     private fun client(
         events: MutableList<String> = mutableListOf(),
         level: LiveThinkingLevel = LiveThinkingLevel.HIGH,
-        preferredModel: String = "gemini-3.8-live-extended-thinking"
-    ) = GeminiWebSocketClient("", preferredModel = preferredModel, onMessageReceived = { events += it }, onAudioReceived = {},
+        preferredModel: String = "gemini-4-live",
+        deep: Boolean = true
+    ) = GeminiWebSocketClient("", preferredModel = preferredModel, deepSession = deep, onMessageReceived = { events += it }, onAudioReceived = {},
         onConnectionError = {}, onConnectionStateChanged = {}, onExecuteAutomation = { "{}" },
         onTurnComplete = { events += "IDLE_CALLBACK" },
         onThoughtSummaryDelta = { _, full -> events += full }, thinkingLevel = level)
@@ -50,24 +51,22 @@ class LiveProtocolRegressionTest {
     }
 
     @Test fun gemini4FastUsesAudioWithoutLegacyThinkingBudget() {
-        val setup = JSONObject(client(preferredModel = "gemini-4-live").buildSetupMessage()).getJSONObject("setup")
+        val setup = JSONObject(client(deep = false).buildSetupMessage()).getJSONObject("setup")
         assertEquals("models/gemini-4-live", setup.getString("model"))
         val config = setup.getJSONObject("generationConfig")
         assertEquals("AUDIO", config.getJSONArray("responseModalities").getString(0))
         assertFalse(config.has("thinkingConfig"))
+        assertTrue(setup.getJSONObject("proactivity").getBoolean("proactiveVideo"))
+        assertEquals("Aoede", config.getJSONObject("speechConfig").getJSONObject("voiceConfig").getString("voice"))
     }
 
     @Test fun setupUsesEveryThinkingLevelAndNonblockingDeclarations() {
         LiveThinkingLevel.entries.forEach { level ->
             val setup = JSONObject(client(level = level).buildSetupMessage()).getJSONObject("setup")
-            assertEquals("models/gemini-3.8-live-extended-thinking", setup.getString("model"))
+            assertEquals("models/gemini-4-live", setup.getString("model"))
             val thinking = setup.getJSONObject("generationConfig").getJSONObject("thinkingConfig")
-            val expectedBudget = when (level) {
-                LiveThinkingLevel.LOW -> 512
-                LiveThinkingLevel.MEDIUM -> 1024
-                LiveThinkingLevel.HIGH -> 2048
-            }
-            assertEquals(expectedBudget, thinking.getInt("thinkingBudget"))
+            assertEquals(level.name, thinking.getString("thinkingLevel"))
+            assertFalse(thinking.has("thinkingBudget"))
             assertFalse(thinking.getBoolean("includeThoughts"))
             val declarations = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
             assertTrue(declarations.length() > 0)

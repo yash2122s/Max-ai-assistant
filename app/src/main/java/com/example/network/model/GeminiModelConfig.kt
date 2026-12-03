@@ -33,7 +33,8 @@ enum class GeminiModelMode {
 object GeminiLiveModels {
     const val FAST = "gemini-4-live"
     const val LEGACY_FAST = "gemini-3.8-live"
-    const val DEEP = "gemini-3.8-live-extended-thinking"
+    const val DEEP = FAST
+    const val LEGACY_DEEP = "gemini-3.8-live-extended-thinking"
     const val FALLBACK = "gemini-3.1-flash-live-preview"
 
     fun modelFor(mode: GeminiModelMode): String {
@@ -46,7 +47,7 @@ object GeminiLiveModels {
 
     fun isDeepModel(modelName: String): Boolean {
         val sanitized = modelName.substringAfter("models/").trim()
-        return sanitized.equals(DEEP, ignoreCase = true) || sanitized.contains("extended-thinking", ignoreCase = true)
+        return sanitized.equals(LEGACY_DEEP, ignoreCase = true) || sanitized.contains("extended-thinking", ignoreCase = true)
     }
 }
 
@@ -89,6 +90,7 @@ object UiAgentModels {
         // Live voice models must never be used for REST generateContent UI agent:
         GeminiLiveModels.FAST,
         GeminiLiveModels.LEGACY_FAST,
+        GeminiLiveModels.LEGACY_DEEP,
         "gemini-3.1-flash-live-preview"
     )
 

@@ -30,9 +30,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
-        if (!settingsManager.modelRoutingMode.equals("AUTO", ignoreCase = true)) {
-            settingsManager.modelRoutingMode = "AUTO"
-        }
         viewModelScope.launch(Dispatchers.IO) {
             ragEngine.diagnosticsFlow.collect { diag ->
                 _uiState.update {
@@ -53,7 +50,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             uiAgentProvider = settingsManager.uiAgentProvider,
             uiAgentModel = settingsManager.uiAgentModel,
             liveVoiceModelName = settingsManager.liveVoiceModelName,
-            modelRoutingMode = "AUTO",
+            modelRoutingMode = settingsManager.modelRoutingMode,
+            thinkingLevel = settingsManager.liveThinkingLevel.name,
             liveVoiceName = settingsManager.liveVoiceName,
             isLiveVoiceMode = settingsManager.isLiveVoiceMode,
             isThinkingObservabilityEnabled = settingsManager.isThinkingObservabilityEnabled,
@@ -109,6 +107,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun updateUiAgentModel(model: String) {
         _uiState.update { it.copy(uiAgentModel = model) }
         settingsManager.uiAgentModel = model
+    }
+
+    fun updateThinkingLevel(level: String) {
+        settingsManager.liveThinkingLevel = com.example.network.model.LiveThinkingLevel.valueOf(level)
+        _uiState.update { it.copy(thinkingLevel = level) }
     }
 
     fun updateLiveVoiceName(voiceName: String) {

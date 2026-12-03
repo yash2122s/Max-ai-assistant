@@ -213,10 +213,8 @@ fun SettingsScreen(
                     modifier = Modifier.padding(MaxDimensions.spaceMd),
                     verticalArrangement = Arrangement.spacedBy(MaxDimensions.spaceSm)
                 ) {
-                    val isMale = uiState.liveVoiceName.equals("Puck", ignoreCase = true) ||
-                            uiState.liveVoiceName.equals("Charon", ignoreCase = true) ||
-                            uiState.liveVoiceName.equals("Fenrir", ignoreCase = true) ||
-                            uiState.liveVoiceName.equals("Orus", ignoreCase = true)
+                    LiveSessionOptions(uiState, viewModel)
+                    val isPuck = uiState.liveVoiceName.equals("Puck", ignoreCase = true)
 
                     SettingsVoiceOption(
                         title = "Female Voice (Aoede)",
@@ -224,7 +222,7 @@ fun SettingsScreen(
                         badge = "CARING",
                         badgeColor = MaxSemanticColors.accentPink,
                         icon = Icons.Default.Face,
-                        isSelected = !isMale,
+                        isSelected = uiState.liveVoiceName.equals("Aoede", true),
                         onClick = { viewModel.updateLiveVoiceName("Aoede") }
                     )
 
@@ -234,7 +232,7 @@ fun SettingsScreen(
                         badge = "CONFIDENT",
                         badgeColor = MaxSemanticColors.accentCyan,
                         icon = Icons.Default.RecordVoiceOver,
-                        isSelected = isMale,
+                        isSelected = isPuck,
                         onClick = { viewModel.updateLiveVoiceName("Puck") }
                     )
                 }

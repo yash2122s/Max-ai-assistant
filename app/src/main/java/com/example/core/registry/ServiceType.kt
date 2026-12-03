@@ -4,6 +4,7 @@ enum class ServiceType {
     ACCESSIBILITY,
     NOTIFICATION,
     VOICE,
+    LIVE_CONNECTION,
     FOREGROUND,
     OVERLAY
 }

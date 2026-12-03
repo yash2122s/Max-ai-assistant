@@ -101,7 +101,7 @@ object PromptBuilder {
             v in KNOWN_MALE_VOICES -> true
             v in KNOWN_FEMALE_VOICES -> false
             else -> {
-                Log.w("PromptBuilder", "Unknown voice '$voiceName'; defaulting to female persona")
+                Log.d("PromptBuilder", "Using default persona for selected voice")
                 false
             }
         }

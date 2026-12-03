@@ -7,6 +7,7 @@ data class SettingsUiState(
     val uiAgentModel: String = "stealth/ox-alpha",
     val liveVoiceModelName: String = com.example.network.model.GeminiLiveModels.FAST,
     val modelRoutingMode: String = "AUTO",
+    val thinkingLevel: String = "LOW",
     val liveVoiceName: String = "Aoede",
     val isLiveVoiceMode: Boolean = true,
     val isThinkingObservabilityEnabled: Boolean = true,

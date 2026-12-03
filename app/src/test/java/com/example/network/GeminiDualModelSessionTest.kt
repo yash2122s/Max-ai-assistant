@@ -22,7 +22,7 @@ class GeminiDualModelSessionTest {
     @Test
     fun testGeminiLiveModels_ConstantsCorrect() {
         assertEquals("gemini-4-live", GeminiLiveModels.FAST)
-        assertEquals("gemini-3.8-live-extended-thinking", GeminiLiveModels.DEEP)
+        assertEquals("gemini-4-live", GeminiLiveModels.DEEP)
         assertEquals("gemini-3.1-flash-live-preview", GeminiLiveModels.FALLBACK)
     }
 
@@ -40,7 +40,7 @@ class GeminiDualModelSessionTest {
     @Test
     fun testGeminiLiveModels_ModelForMode() {
         assertEquals("gemini-4-live", GeminiLiveModels.modelFor(GeminiModelMode.FAST))
-        assertEquals("gemini-3.8-live-extended-thinking", GeminiLiveModels.modelFor(GeminiModelMode.DEEP))
+        assertEquals("gemini-4-live", GeminiLiveModels.modelFor(GeminiModelMode.DEEP))
         assertEquals("gemini-4-live", GeminiLiveModels.modelFor(GeminiModelMode.AUTO))
     }
 
@@ -70,7 +70,7 @@ class GeminiDualModelSessionTest {
         val mode = router.selectMode(deepVoiceTurn)
         assertEquals(GeminiModelMode.DEEP, mode)
         val model = router.modelFor(mode)
-        assertEquals("gemini-3.8-live-extended-thinking", model)
+        assertEquals("gemini-4-live", model)
     }
 
     @Test
@@ -80,6 +80,6 @@ class GeminiDualModelSessionTest {
         assertEquals(GeminiModelMode.DEEP, override)
 
         val resolved = router.resolveModel(GeminiModelMode.AUTO, switchTurn.query, null)
-        assertEquals("gemini-3.8-live-extended-thinking", resolved)
+        assertEquals("gemini-4-live", resolved)
     }
 }

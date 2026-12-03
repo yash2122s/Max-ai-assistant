@@ -23,11 +23,11 @@ object ScreenCaptureProvider {
 
     private val captureCounter = java.util.concurrent.atomic.AtomicInteger(0)
 
-    fun captureCompressedJpeg(): ByteArray? {
+    fun captureCompressedJpeg(allowShellFallback: Boolean = true): ByteArray? {
         val count = captureCounter.incrementAndGet()
         val timestamp = System.currentTimeMillis()
         Log.d(TAG, "[VisionTelemetry] captureCompressedJpeg #$count invoked at $timestamp")
-        val bitmap = captureBitmap()
+        val bitmap = captureBitmap(allowShellFallback)
         if (bitmap == null) {
             Log.w(TAG, "[VisionTelemetry] captureCompressedJpeg #$count FAILED - captureBitmap returned null")
             return null
@@ -45,7 +45,7 @@ object ScreenCaptureProvider {
         }
     }
 
-    private fun captureBitmap(): Bitmap? {
+    private fun captureBitmap(allowShellFallback: Boolean): Bitmap? {
         // Tier 1: AccessibilityService takeScreenshot (Android 11 / API 30+ - Official, Instant, No-Root)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val service = ServiceRegistry.get<JarvisAccessibilityService>(ServiceType.ACCESSIBILITY)
@@ -91,7 +91,7 @@ object ScreenCaptureProvider {
         }
 
         // Tier 2: Shizuku Silent In-Memory Screencap (RAM ONLY - Executes as ADB process if available)
-        if (com.example.automation.ShizukuManager.isShizukuAvailable() && com.example.automation.ShizukuManager.isPermissionGranted()) {
+        if (allowShellFallback && com.example.automation.ShizukuManager.isShizukuAvailable() && com.example.automation.ShizukuManager.isPermissionGranted()) {
             try {
                 val pngBytes = com.example.automation.ShizukuShellPlugin.runCommandBytes("screencap -p")
                 if (pngBytes != null && pngBytes.isNotEmpty()) {

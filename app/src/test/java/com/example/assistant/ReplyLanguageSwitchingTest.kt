@@ -143,7 +143,7 @@ class ReplyLanguageSwitchingTest {
 
     @Test fun newLanguageSetupDoesNotIncludeOldHandleAndLateSocketCannotRestoreIt() {
         val state = LiveSessionState()
-        state.updateResumption("gemini-3.8-live", SessionResumptionUpdate("old-handle", true))
+        state.updateResumption("gemini-4-live", SessionResumptionUpdate("old-handle", true))
         fun client(language: String) = GeminiWebSocketClient(
             apiKey = "", responseLanguage = language, sessionState = state,
             onMessageReceived = {}, onAudioReceived = {}, onConnectionError = {},
@@ -159,7 +159,7 @@ class ReplyLanguageSwitchingTest {
             assertFalse(setup.getJSONObject("sessionResumption").has("handle"))
             assertTrue(setup.getJSONObject("systemInstruction").toString().contains("ENGLISH MODE"))
             old.handleIncomingMessage("""{"sessionResumptionUpdate":{"newHandle":"late-old","resumable":true}}""")
-            assertNull(state.resumptionHandle("gemini-3.8-live"))
+            assertNull(state.resumptionHandle("gemini-4-live"))
         } finally {
             old.disconnect()
             fresh.disconnect()

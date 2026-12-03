@@ -41,7 +41,7 @@ class GeminiWebSocketClientUnitTest {
         )
         assertFalse(
             GeminiWebSocketClient.requiresFastLiveModel(
-                GeminiLiveModels.DEEP,
+                GeminiLiveModels.LEGACY_DEEP,
                 "click_element"
             )
         )
@@ -64,14 +64,14 @@ class GeminiWebSocketClientUnitTest {
         val result = JsonParser.parseString(
             GeminiWebSocketClient.buildLiveModelRequiredResult(
                 functionName = "open_app",
-                activeModelName = GeminiLiveModels.DEEP
+                activeModelName = GeminiLiveModels.LEGACY_DEEP
             )
         ).asJsonObject
 
         assertEquals(false, result.get("success").asBoolean)
         assertEquals("LIVE_MODEL_REQUIRED", result.get("status").asString)
         assertEquals(GeminiLiveModels.FAST, result.get("requiredModel").asString)
-        assertEquals(GeminiLiveModels.DEEP, result.get("activeModel").asString)
+        assertEquals(GeminiLiveModels.LEGACY_DEEP, result.get("activeModel").asString)
     }
 
     @Test

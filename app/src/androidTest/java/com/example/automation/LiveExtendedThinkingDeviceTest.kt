@@ -27,7 +27,7 @@ class LiveExtendedThinkingDeviceTest {
         val idle = CountDownLatch(1)
         val started = System.nanoTime()
         val firstResponse = AtomicLong(0)
-        val client = GeminiWebSocketClient(key, preferredModel = GeminiLiveModels.DEEP,
+        val client = GeminiWebSocketClient(key, preferredModel = GeminiLiveModels.DEEP, deepSession = true,
             onMessageReceived = { if (it.isNotBlank()) { firstResponse.compareAndSet(0, System.nanoTime()); response.countDown() } },
             onAudioReceived = { firstResponse.compareAndSet(0, System.nanoTime()); response.countDown() },
             onConnectionError = { Log.i("MaxLiveDeviceTest", "connection_error type=${it.javaClass.simpleName}") },
