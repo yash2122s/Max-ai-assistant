@@ -76,104 +76,169 @@ fun NotificationsScreen(
             }
         }
     ) {
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = MaxDimensions.spaceMd)
+                .padding(horizontal = MaxDimensions.spaceMd),
+            verticalArrangement = Arrangement.spacedBy(MaxDimensions.spaceMd),
+            contentPadding = PaddingValues(top = MaxDimensions.spaceSm, bottom = MaxDimensions.spaceXl)
         ) {
-            Spacer(modifier = Modifier.height(MaxDimensions.spaceSm))
-
-            // Settings & Toggles Card
-            MaxCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(MaxDimensions.spaceMd)) {
-                    Text(
-                        text = "Auto-Reply Engine",
-                        style = MaxType.Headline,
-                        fontWeight = FontWeight.Bold,
-                        color = MaxSemanticColors.textPrimary
-                    )
-                    Spacer(modifier = Modifier.height(MaxDimensions.spaceSm))
-
-                    SwitchRow(
-                        title = "Global Notification Auto-Reply",
-                        subtitle = "Enable automatic message replies via Notification Listener",
-                        isChecked = uiState.isAutoReplyEnabled,
-                        onCheckedChange = { viewModel.toggleAutoReply(it) }
-                    )
-
-                    HorizontalDivider(color = MaxSemanticColors.border, thickness = MaxStroke.hairline, modifier = Modifier.padding(vertical = MaxDimensions.spaceSm))
-
-                    SwitchRow(
-                        title = "WhatsApp Auto-Reply",
-                        subtitle = "Respond to incoming WhatsApp conversations",
-                        isChecked = uiState.isWhatsAppAutoReplyEnabled,
-                        onCheckedChange = { viewModel.toggleWhatsAppAutoReply(it) }
-                    )
-
-                    if (uiState.isWhatsAppAutoReplyEnabled) {
-                        Spacer(modifier = Modifier.height(MaxDimensions.spaceXs))
-                        WhatsAppAudienceSection(
-                            scope = uiState.whatsappAutoReplyScope,
-                            selectedContacts = uiState.selectedContacts,
-                            onScopeChange = { viewModel.setWhatsAppAutoReplyScope(it) },
-                            onOpenPicker = { viewModel.openContactPicker() },
-                            onAddContact = { viewModel.addSelectedContact(it) },
-                            onRemoveContact = { viewModel.removeSelectedContact(it) }
+            item {
+                // MAX WhatsApp AI & Auto-Reply Card
+                MaxCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(MaxDimensions.spaceMd)) {
+                        Text(
+                            text = "MAX WhatsApp Guest AI",
+                            style = MaxType.Headline,
+                            fontWeight = FontWeight.Bold,
+                            color = MaxSemanticColors.textPrimary
                         )
-                        Spacer(modifier = Modifier.height(MaxDimensions.spaceXs))
+                        Text(
+                            text = "Guest protection enabled — owner memories, files, and device controls stay isolated.",
+                            style = MaxType.Caption,
+                            color = MaxSemanticColors.accentCyan
+                        )
+                        Spacer(modifier = Modifier.height(MaxDimensions.spaceSm))
+
                         SwitchRow(
-                            title = "Auto-Send Without Confirmation",
-                            subtitle = "Send matching WhatsApp replies automatically",
-                            isChecked = uiState.isAutoSendWithoutConfirmation,
-                            onCheckedChange = { viewModel.toggleAutoSendWithoutConfirmation(it) }
+                            title = "Global Notification Auto-Reply",
+                            subtitle = "Enable automatic message replies via Notification Listener",
+                            isChecked = uiState.isAutoReplyEnabled,
+                            onCheckedChange = { viewModel.toggleAutoReply(it) }
+                        )
+
+                        HorizontalDivider(color = MaxSemanticColors.border, thickness = MaxStroke.hairline, modifier = Modifier.padding(vertical = MaxDimensions.spaceSm))
+
+                        SwitchRow(
+                            title = "WhatsApp Guest AI / Auto-Reply",
+                            subtitle = "Respond to incoming WhatsApp & WhatsApp Business messages",
+                            isChecked = uiState.isWhatsAppAutoReplyEnabled,
+                            onCheckedChange = { viewModel.toggleWhatsAppAutoReply(it) }
+                        )
+
+                        if (uiState.isWhatsAppAutoReplyEnabled) {
+                            Spacer(modifier = Modifier.height(MaxDimensions.spaceSm))
+                            ConversationModeSection(
+                                mode = uiState.whatsappConversationMode,
+                                onModeChange = { viewModel.setWhatsAppConversationMode(it) }
+                            )
+
+                            Spacer(modifier = Modifier.height(MaxDimensions.spaceSm))
+                            WhatsAppAudienceSection(
+                                scope = uiState.whatsappAutoReplyScope,
+                                mode = uiState.whatsappConversationMode,
+                                everyoneConfirmed = uiState.whatsappGuestEveryoneConfirmed,
+                                onEveryoneConfirmChange = { viewModel.setGuestEveryoneConfirmed(it) },
+                                selectedContacts = uiState.selectedContacts,
+                                blockedContacts = uiState.whatsappBlockedContacts,
+                                onScopeChange = { viewModel.setWhatsAppAutoReplyScope(it) },
+                                onOpenPicker = { viewModel.openContactPicker() },
+                                onAddContact = { viewModel.addSelectedContact(it) },
+                                onRemoveContact = { viewModel.removeSelectedContact(it) },
+                                onAddBlocked = { viewModel.addBlockedContact(it) },
+                                onRemoveBlocked = { viewModel.removeBlockedContact(it) }
+                            )
+
+                            Spacer(modifier = Modifier.height(MaxDimensions.spaceXs))
+                            SwitchRow(
+                                title = "Auto-Send Without Confirmation",
+                                subtitle = "Submit replies via RemoteInput immediately",
+                                isChecked = uiState.isAutoSendWithoutConfirmation,
+                                onCheckedChange = { viewModel.toggleAutoSendWithoutConfirmation(it) }
+                            )
+
+                            if (uiState.whatsappConversationMode != "FIXED") {
+                                HorizontalDivider(color = MaxSemanticColors.border, thickness = MaxStroke.hairline, modifier = Modifier.padding(vertical = MaxDimensions.spaceSm))
+                                SwitchRow(
+                                    title = "AI Provider Processing Consent",
+                                    subtitle = "Allow eligible incoming WhatsApp messages to be sent to Gemini AI",
+                                    isChecked = uiState.whatsappGuestAiConsentAccepted,
+                                    onCheckedChange = { viewModel.setGuestAiConsentAccepted(it) }
+                                )
+                                SwitchRow(
+                                    title = "Guest Conversation Memory",
+                                    subtitle = "Keep isolated last 20 messages per guest (${uiState.whatsappHistoryRetentionHours}h retention)",
+                                    isChecked = uiState.whatsappGuestMemoryEnabled,
+                                    onCheckedChange = { viewModel.setGuestMemoryEnabled(it) }
+                                )
+                                SwitchRow(
+                                    title = "Exclude Group Chats",
+                                    subtitle = "Ignore WhatsApp group conversations (recommended)",
+                                    isChecked = uiState.whatsappExcludeGroups,
+                                    onCheckedChange = { viewModel.setExcludeGroups(it) }
+                                )
+                                SwitchRow(
+                                    title = "Pause on Owner Manual Reply",
+                                    subtitle = "Pause Guest AI for 10 mins when you reply manually",
+                                    isChecked = uiState.whatsappPauseOnOwnerReply,
+                                    onCheckedChange = { viewModel.setPauseOnOwnerReply(it) }
+                                )
+                                GuestTuningRow(
+                                    batchDelaySeconds = uiState.whatsappBatchDelaySeconds,
+                                    hourlyLimit = uiState.whatsappHourlyReplyLimitPerContact,
+                                    onBatchDelayChange = { viewModel.setBatchDelaySeconds(it) },
+                                    onHourlyLimitChange = { viewModel.setHourlyReplyLimit(it) }
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = MaxSemanticColors.border, thickness = MaxStroke.hairline, modifier = Modifier.padding(vertical = MaxDimensions.spaceSm))
+
+                        SwitchRow(
+                            title = "AI Fallback Reply (Fixed Mode)",
+                            subtitle = "Used only in Fixed mode when no rule matches",
+                            isChecked = uiState.isAiFallbackEnabled,
+                            onCheckedChange = { viewModel.toggleAiFallback(it) }
                         )
                     }
-
-                    HorizontalDivider(color = MaxSemanticColors.border, thickness = MaxStroke.hairline, modifier = Modifier.padding(vertical = MaxDimensions.spaceSm))
-
-                    SwitchRow(
-                        title = "AI Fallback Reply",
-                        subtitle = "Generate smart AI reply when no rule keyword matches",
-                        isChecked = uiState.isAiFallbackEnabled,
-                        onCheckedChange = { viewModel.toggleAiFallback(it) }
-                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(MaxDimensions.spaceMd))
+            item {
+                PublicInfoManagerCard(
+                    items = uiState.publicInfo,
+                    onAdd = { title, content -> viewModel.addPublicInfo(title, content) },
+                    onDelete = { id -> viewModel.deletePublicInfo(id) }
+                )
+            }
 
-            Text(
-                text = "Keyword Reply Rules (${uiState.rules.size})",
-                style = MaxType.Headline,
-                fontWeight = FontWeight.Bold,
-                color = MaxSemanticColors.textPrimary
-            )
+            item {
+                GuestHistoryAndDiagnosticsCard(
+                    conversations = uiState.guestConversations,
+                    diagnostics = uiState.guestDiagnostics,
+                    onClearConversation = { viewModel.clearGuestConversation(it) },
+                    onClearAllConversations = { viewModel.clearAllGuestConversations() },
+                    onClearDiagnostics = { viewModel.clearGuestDiagnostics() },
+                    onSetCustomInstruction = { key, instr -> viewModel.setGuestCustomInstruction(key, instr) }
+                )
+            }
 
-            Spacer(modifier = Modifier.height(MaxDimensions.spaceXs))
+            item {
+                Text(
+                    text = "Keyword Reply Rules (${uiState.rules.size})",
+                    style = MaxType.Headline,
+                    fontWeight = FontWeight.Bold,
+                    color = MaxSemanticColors.textPrimary
+                )
+            }
 
             if (uiState.rules.isEmpty()) {
-                MaxEmptyState(
-                    title = "No Custom Rules",
-                    message = "Add keyword rules like 'urgent -> I will call in 5 mins' or 'where are you -> At work'.",
-                    icon = Icons.Default.Rule,
-                    modifier = Modifier.weight(1f)
-                )
+                item {
+                    MaxEmptyState(
+                        title = "No Custom Rules",
+                        message = "Add keyword rules like 'urgent -> I will call in 5 mins' or '*' for a fixed catch-all reply.",
+                        icon = Icons.Default.Rule,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(MaxDimensions.spaceSm),
-                    contentPadding = PaddingValues(bottom = MaxDimensions.spaceXl)
-                ) {
-                    items(uiState.rules, key = { it.id }) { rule ->
-                        AutoReplyRuleCard(
-                            rule = rule,
-                            onToggle = { viewModel.toggleRuleEnabled(rule) },
-                            onEdit = { viewModel.startEditRule(rule) },
-                            onDelete = { viewModel.deleteRule(rule.id) }
-                        )
-                    }
+                items(uiState.rules, key = { it.id }) { rule ->
+                    AutoReplyRuleCard(
+                        rule = rule,
+                        onToggle = { viewModel.toggleRuleEnabled(rule) },
+                        onEdit = { viewModel.startEditRule(rule) },
+                        onDelete = { viewModel.deleteRule(rule.id) }
+                    )
                 }
             }
         }
@@ -373,17 +438,190 @@ private fun AutoReplyRuleCard(
     }
 }
 
+@Composable
+private fun ConversationModeSection(
+    mode: String,
+    onModeChange: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(MaxDimensions.radiusMd))
+            .background(MaxSemanticColors.surfaceVariant.copy(alpha = 0.45f))
+            .padding(12.dp)
+    ) {
+        Text(
+            text = "Conversation Mode",
+            style = MaxType.Body,
+            fontWeight = FontWeight.Bold,
+            color = MaxSemanticColors.textPrimary
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AudienceOptionChip("AI Chat", mode == "AI_CONVERSATION", { onModeChange("AI_CONVERSATION") }, Modifier.weight(1f))
+            AudienceOptionChip("Fixed", mode == "FIXED", { onModeChange("FIXED") }, Modifier.weight(1f))
+            AudienceOptionChip("Hybrid", mode == "HYBRID", { onModeChange("HYBRID") }, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun GuestTuningRow(
+    batchDelaySeconds: Int,
+    hourlyLimit: Int,
+    onBatchDelayChange: (Int) -> Unit,
+    onHourlyLimitChange: (Int) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Text("Batch delay: ${batchDelaySeconds}s  •  Hourly limit: $hourlyLimit replies/guest", style = MaxType.Caption, color = MaxSemanticColors.textMuted)
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(0, 1, 2, 5).forEach { sec ->
+                AudienceOptionChip("${sec}s", batchDelaySeconds == sec, { onBatchDelayChange(sec) }, Modifier.weight(1f))
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(50, 100, 200).forEach { limit ->
+                AudienceOptionChip("$limit/hr", hourlyLimit == limit, { onHourlyLimitChange(limit) }, Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PublicInfoManagerCard(
+    items: List<com.example.data.local.GuestPublicInfoEntity>,
+    onAdd: (String, String) -> Unit,
+    onDelete: (Long) -> Unit
+) {
+    var titleInput by remember { mutableStateOf("") }
+    var contentInput by remember { mutableStateOf("") }
+    MaxCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(MaxDimensions.spaceMd)) {
+            Text("Information MAX Can Share", style = MaxType.Headline, fontWeight = FontWeight.Bold, color = MaxSemanticColors.textPrimary)
+            Text("Only items explicitly listed here can be shared with WhatsApp guests.", style = MaxType.Caption, color = MaxSemanticColors.textMuted)
+            Spacer(modifier = Modifier.height(8.dp))
+            MaxTextField(value = titleInput, onValueChange = { titleInput = it }, label = "Topic", placeholder = "e.g. GitHub, Portfolio, Availability", modifier = Modifier.fillMaxWidth())
+            Spacer(modifier = Modifier.height(6.dp))
+            MaxTextField(value = contentInput, onValueChange = { contentInput = it }, label = "Approved Public Details", placeholder = "e.g. github.com/yash2122s", modifier = Modifier.fillMaxWidth())
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = {
+                    if (titleInput.isNotBlank() && contentInput.isNotBlank()) {
+                        onAdd(titleInput, contentInput)
+                        titleInput = ""
+                        contentInput = ""
+                    }
+                }) {
+                    Text("Save Public Info", style = MaxType.Caption, fontWeight = FontWeight.Bold, color = MaxSemanticColors.accentCyan)
+                }
+            }
+            items.forEach { entry ->
+                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(entry.title, style = MaxType.Caption, fontWeight = FontWeight.Bold, color = MaxSemanticColors.textPrimary)
+                        Text(entry.content, style = MaxType.Caption, color = MaxSemanticColors.textSecondary)
+                    }
+                    IconButton(onClick = { onDelete(entry.id) }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Delete, contentDescription = "Delete public info", tint = MaxSemanticColors.destructive, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuestHistoryAndDiagnosticsCard(
+    conversations: List<com.example.data.local.GuestConversationSummary>,
+    diagnostics: List<com.example.data.local.GuestReplyDiagnosticEntity>,
+    onClearConversation: (String) -> Unit,
+    onClearAllConversations: () -> Unit,
+    onClearDiagnostics: () -> Unit,
+    onSetCustomInstruction: (String, String) -> Unit
+) {
+    var customContact by remember { mutableStateOf("") }
+    var customInstruction by remember { mutableStateOf("") }
+    MaxCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(MaxDimensions.spaceMd)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Guest Memory & Diagnostics", style = MaxType.Headline, fontWeight = FontWeight.Bold, color = MaxSemanticColors.textPrimary)
+                if (conversations.isNotEmpty()) {
+                    TextButton(onClick = onClearAllConversations) {
+                        Text("Clear All", style = MaxType.Caption, color = MaxSemanticColors.destructive)
+                    }
+                }
+            }
+            if (conversations.isEmpty()) {
+                Text("No active guest conversations stored yet.", style = MaxType.Caption, color = MaxSemanticColors.textMuted)
+            } else {
+                conversations.take(10).forEach { conv ->
+                    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${conv.senderDisplay} (${conv.messageCount} msgs)", style = MaxType.Caption, fontWeight = FontWeight.SemiBold, color = MaxSemanticColors.textPrimary)
+                            Text(conv.packageName, style = MaxType.Caption, color = MaxSemanticColors.textMuted)
+                        }
+                        TextButton(onClick = { onClearConversation(conv.conversationId) }) {
+                            Text("Clear", style = MaxType.Caption, color = MaxSemanticColors.destructive)
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = MaxSemanticColors.border, thickness = MaxStroke.hairline, modifier = Modifier.padding(vertical = 8.dp))
+            Text("Per-Contact Custom Instruction", style = MaxType.Caption, fontWeight = FontWeight.Bold, color = MaxSemanticColors.textPrimary)
+            Spacer(modifier = Modifier.height(4.dp))
+            MaxTextField(value = customContact, onValueChange = { customContact = it }, label = "Contact Name or Number", placeholder = "e.g. Priya", modifier = Modifier.fillMaxWidth())
+            Spacer(modifier = Modifier.height(4.dp))
+            MaxTextField(value = customInstruction, onValueChange = { customInstruction = it }, label = "Custom Tone / Guidance", placeholder = "e.g. Reply politely in Telugu", modifier = Modifier.fillMaxWidth())
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = {
+                    if (customContact.isNotBlank()) {
+                        onSetCustomInstruction(customContact, customInstruction)
+                        customContact = ""
+                        customInstruction = ""
+                    }
+                }) {
+                    Text("Save Instruction", style = MaxType.Caption, color = MaxSemanticColors.accentCyan)
+                }
+            }
+            if (diagnostics.isNotEmpty()) {
+                HorizontalDivider(color = MaxSemanticColors.border, thickness = MaxStroke.hairline, modifier = Modifier.padding(vertical = 8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Recent Reply Diagnostics (${diagnostics.size})", style = MaxType.Caption, fontWeight = FontWeight.Bold, color = MaxSemanticColors.textPrimary)
+                    TextButton(onClick = onClearDiagnostics) { Text("Clear", style = MaxType.Caption, color = MaxSemanticColors.textMuted) }
+                }
+                diagnostics.take(8).forEach { d ->
+                    val statusColor = if (d.deliveryStatus == "SUBMITTED_REMOTE_INPUT") MaxSemanticColors.success else MaxSemanticColors.warning
+                    Text(
+                        "${d.senderDisplay} • ${d.mode} • ${d.deliveryStatus} • ${d.modelName ?: "—"} (${d.latencyMs}ms)${d.errorDetail?.let { " — $it" } ?: ""}",
+                        style = MaxType.Caption,
+                        color = statusColor,
+                        modifier = Modifier.padding(vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WhatsAppAudienceSection(
     scope: String,
+    mode: String,
+    everyoneConfirmed: Boolean,
+    onEveryoneConfirmChange: (Boolean) -> Unit,
     selectedContacts: Set<String>,
+    blockedContacts: Set<String>,
     onScopeChange: (String) -> Unit,
     onOpenPicker: () -> Unit,
     onAddContact: (String) -> Unit,
-    onRemoveContact: (String) -> Unit
+    onRemoveContact: (String) -> Unit,
+    onAddBlocked: (String) -> Unit,
+    onRemoveBlocked: (String) -> Unit
 ) {
     var manualNumberInput by remember { mutableStateOf("") }
+    var blockedInput by remember { mutableStateOf("") }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -406,19 +644,35 @@ private fun WhatsAppAudienceSection(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             AudienceOptionChip(
-                label = "All Contacts",
+                label = "Everyone",
                 selected = scope == "ALL",
                 onClick = { onScopeChange("ALL") },
                 modifier = Modifier.weight(1f)
             )
             AudienceOptionChip(
-                label = "Selected Only (${selectedContacts.size})",
+                label = "Saved",
+                selected = scope == "SAVED_CONTACTS",
+                onClick = { onScopeChange("SAVED_CONTACTS") },
+                modifier = Modifier.weight(1f)
+            )
+            AudienceOptionChip(
+                label = "Selected (${selectedContacts.size})",
                 selected = scope == "SELECTED",
                 onClick = { onScopeChange("SELECTED") },
                 modifier = Modifier.weight(1f)
+            )
+        }
+
+        if (scope == "ALL" && mode != "FIXED") {
+            Spacer(modifier = Modifier.height(6.dp))
+            SwitchRow(
+                title = "Authorize AI Replies to Everyone",
+                subtitle = "Required opt-in before replying to unsaved WhatsApp senders",
+                isChecked = everyoneConfirmed,
+                onCheckedChange = onEveryoneConfirmChange
             )
         }
 
@@ -525,6 +779,51 @@ private fun WhatsAppAudienceSection(
                                     modifier = Modifier.size(12.dp)
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MaxTextField(
+                value = blockedInput,
+                onValueChange = { blockedInput = it },
+                label = "Blocked Contact / Number",
+                placeholder = "Never auto-reply to...",
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = {
+                if (blockedInput.isNotBlank()) {
+                    onAddBlocked(blockedInput)
+                    blockedInput = ""
+                }
+            }) {
+                Text("Block", style = MaxType.Caption, fontWeight = FontWeight.Bold, color = MaxSemanticColors.destructive)
+            }
+        }
+        if (blockedContacts.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+            ) {
+                blockedContacts.forEach { blocked ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(MaxDimensions.radiusSm))
+                            .background(MaxSemanticColors.destructive.copy(alpha = 0.15f))
+                            .padding(start = 8.dp, end = 4.dp, top = 3.dp, bottom = 3.dp)
+                    ) {
+                        Text(blocked, style = MaxType.Caption, color = MaxSemanticColors.textPrimary)
+                        IconButton(onClick = { onRemoveBlocked(blocked) }, modifier = Modifier.size(18.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Unblock $blocked", tint = MaxSemanticColors.textSecondary, modifier = Modifier.size(12.dp))
                         }
                     }
                 }

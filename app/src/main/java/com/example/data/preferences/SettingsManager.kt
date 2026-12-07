@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 class SettingsManager(private val context: Context) {
+    private val boundAppContext: Context = context.applicationContext ?: context
     private val prefs: SharedPreferences = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
 
     private val isTesting: Boolean by lazy {
@@ -104,15 +105,31 @@ class SettingsManager(private val context: Context) {
         @Volatile
         private var instance: SettingsManager? = null
 
+        @Volatile
+        private var isTestInstanceOverride: Boolean = false
+
         fun getInstance(context: Context): SettingsManager {
-            return instance ?: synchronized(this) {
-                instance ?: SettingsManager(context.applicationContext).also { instance = it }
+            val appCtx = context.applicationContext ?: context
+            val current = instance
+            if (current != null && (isTestInstanceOverride || current.boundAppContext === appCtx)) {
+                return current
+            }
+            return synchronized(this) {
+                val existing = instance
+                if (existing != null && (isTestInstanceOverride || existing.boundAppContext === appCtx)) {
+                    existing
+                } else {
+                    SettingsManager(appCtx).also { instance = it }
+                }
             }
         }
 
         @androidx.annotation.VisibleForTesting
         fun setInstanceForTesting(manager: SettingsManager?) {
-            instance = manager
+            synchronized(this) {
+                isTestInstanceOverride = manager != null
+                instance = manager
+            }
         }
     }
 
@@ -445,6 +462,73 @@ class SettingsManager(private val context: Context) {
     var isAutoSendWithoutConfirmation: Boolean
         get() = prefs.getBoolean("auto_send_without_confirmation", false)
         set(value) = prefs.edit().putBoolean("auto_send_without_confirmation", value).apply()
+
+    // --- MAX WhatsApp Guest AI Settings ---
+
+    var whatsappConversationMode: String
+        get() = prefs.getString("whatsapp_conversation_mode", "FIXED") ?: "FIXED"
+        set(value) = prefs.edit().putString("whatsapp_conversation_mode", value).apply()
+
+    var whatsappGuestAiConsentAccepted: Boolean
+        get() = prefs.getBoolean("whatsapp_guest_ai_consent", false)
+        set(value) = prefs.edit().putBoolean("whatsapp_guest_ai_consent", value).apply()
+
+    var whatsappGuestEveryoneConfirmed: Boolean
+        get() = prefs.getBoolean("whatsapp_guest_everyone_confirmed", false)
+        set(value) = prefs.edit().putBoolean("whatsapp_guest_everyone_confirmed", value).apply()
+
+    var whatsappBlockedContacts: Set<String>
+        get() = prefs.getStringSet("whatsapp_blocked_contacts", emptySet()) ?: emptySet()
+        set(value) = prefs.edit().putStringSet("whatsapp_blocked_contacts", value).apply()
+
+    var whatsappExcludeGroups: Boolean
+        get() = prefs.getBoolean("whatsapp_exclude_groups", true)
+        set(value) = prefs.edit().putBoolean("whatsapp_exclude_groups", value).apply()
+
+    var whatsappGuestMemoryEnabled: Boolean
+        get() = prefs.getBoolean("whatsapp_guest_memory_enabled", true)
+        set(value) = prefs.edit().putBoolean("whatsapp_guest_memory_enabled", value).apply()
+
+    var whatsappBatchDelaySeconds: Int
+        get() = prefs.getInt("whatsapp_batch_delay_sec", 1).coerceIn(0, 5)
+        set(value) = prefs.edit().putInt("whatsapp_batch_delay_sec", value.coerceIn(0, 5)).apply()
+
+    var whatsappHistoryRetentionHours: Int
+        get() = prefs.getInt("whatsapp_history_retention_hours", 72).coerceIn(1, 720)
+        set(value) = prefs.edit().putInt("whatsapp_history_retention_hours", value.coerceIn(1, 720)).apply()
+
+    var whatsappHourlyReplyLimitPerContact: Int
+        get() = prefs.getInt("whatsapp_hourly_reply_limit", 100).coerceIn(1, 1000)
+        set(value) = prefs.edit().putInt("whatsapp_hourly_reply_limit", value.coerceIn(1, 1000)).apply()
+
+    var whatsappDailyGuestApiBudget: Int
+        get() = prefs.getInt("whatsapp_daily_guest_api_budget", 500).coerceIn(1, 10000)
+        set(value) = prefs.edit().putInt("whatsapp_daily_guest_api_budget", value.coerceIn(1, 10000)).apply()
+
+    var whatsappPauseOnOwnerReply: Boolean
+        get() = prefs.getBoolean("whatsapp_pause_on_owner_reply", true)
+        set(value) = prefs.edit().putBoolean("whatsapp_pause_on_owner_reply", value).apply()
+
+    var whatsappGuestCustomInstructionsJson: String
+        get() = prefs.getString("whatsapp_guest_custom_instructions", "{}") ?: "{}"
+        set(value) = prefs.edit().putString("whatsapp_guest_custom_instructions", value).apply()
+
+    fun getGuestCustomInstruction(key: String): String {
+        val cleanKey = key.trim().lowercase()
+        if (cleanKey.isBlank()) return ""
+        return runCatching {
+            org.json.JSONObject(whatsappGuestCustomInstructionsJson).optString(cleanKey, "")
+        }.getOrDefault("")
+    }
+
+    fun setGuestCustomInstruction(key: String, instruction: String) {
+        val cleanKey = key.trim().lowercase()
+        if (cleanKey.isBlank()) return
+        val obj = runCatching { org.json.JSONObject(whatsappGuestCustomInstructionsJson) }
+            .getOrDefault(org.json.JSONObject())
+        if (instruction.isBlank()) obj.remove(cleanKey) else obj.put(cleanKey, instruction.trim())
+        whatsappGuestCustomInstructionsJson = obj.toString()
+    }
 
     var isAnalyticsEnabled: Boolean
         get() = prefs.getBoolean("analytics_enabled", true)

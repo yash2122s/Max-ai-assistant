@@ -7,6 +7,19 @@ import android.os.Bundle
 import android.service.notification.StatusBarNotification
 import android.util.Log
 
+enum class ReplyDeliveryStatus {
+    SUBMITTED_REMOTE_INPUT,
+    MISSING_REMOTE_INPUT,
+    CONVERSATION_MISMATCH,
+    SEND_FAILED
+}
+
+data class ReplyDeliveryOutcome(
+    val submitted: Boolean,
+    val status: ReplyDeliveryStatus,
+    val detail: String = ""
+)
+
 object RemoteInputSender {
 
     /**
@@ -17,6 +30,33 @@ object RemoteInputSender {
         val actions = notification.actions ?: return false
         return actions.any { action ->
             action.remoteInputs != null && action.actionIntent != null && action.remoteInputs.isNotEmpty()
+        }
+    }
+
+    fun sendValidatedReply(
+        context: Context,
+        sbn: StatusBarNotification,
+        expectedPackage: String,
+        expectedConversationId: String,
+        ownerKey: String,
+        text: String
+    ): ReplyDeliveryOutcome {
+        if (sbn.packageName != expectedPackage) {
+            return ReplyDeliveryOutcome(false, ReplyDeliveryStatus.CONVERSATION_MISMATCH, "Package mismatch")
+        }
+        val title = sbn.notification?.extras?.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val currentConvId = WhatsAppNotificationParser.buildConversationId(ownerKey, sbn, title)
+        if (currentConvId != expectedConversationId) {
+            return ReplyDeliveryOutcome(false, ReplyDeliveryStatus.CONVERSATION_MISMATCH, "Conversation changed before send")
+        }
+        if (!hasRemoteInput(sbn)) {
+            return ReplyDeliveryOutcome(false, ReplyDeliveryStatus.MISSING_REMOTE_INPUT, "RemoteInput action unavailable or expired")
+        }
+        val sent = sendReply(context, sbn, text)
+        return if (sent) {
+            ReplyDeliveryOutcome(true, ReplyDeliveryStatus.SUBMITTED_REMOTE_INPUT, "Submitted via RemoteInput PendingIntent")
+        } else {
+            ReplyDeliveryOutcome(false, ReplyDeliveryStatus.SEND_FAILED, "RemoteInput PendingIntent send failed")
         }
     }
 

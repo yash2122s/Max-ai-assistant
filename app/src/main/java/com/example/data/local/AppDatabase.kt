@@ -38,9 +38,10 @@ import com.example.memory.sync.MemoryConflictConverters
         TaskExecutionLog::class, PeriodLog::class, PermanentMemory::class,
         MemorySyncState::class, RagChunkEntity::class, LicenseStateEntity::class,
         FirebaseLicenseCacheEntity::class, AgentTaskRecord::class, AgentTaskStepRecord::class,
-        AgentApprovalRecord::class, AgentTaskEventRecord::class, MemorySyncOperation::class, MemoryConflict::class
+        AgentApprovalRecord::class, AgentTaskEventRecord::class, MemorySyncOperation::class, MemoryConflict::class,
+        GuestMessageEntity::class, GuestPublicInfoEntity::class, GuestReplyDiagnosticEntity::class
     ], 
-     version = 25, 
+     version = 26, 
     exportSchema = true
 )
 @TypeConverters(SchedulerTypeConverters::class, MemoryTypeConverters::class, MemorySyncOperationConverters::class, MemoryConflictConverters::class)
@@ -60,6 +61,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun agentTaskDao(): AgentTaskDao
     abstract fun memorySyncOperationDao(): MemorySyncOperationDao
     abstract fun memoryConflictDao(): MemoryConflictDao
+    abstract fun whatsAppGuestDao(): WhatsAppGuestDao
 
     companion object {
         val MIGRATION_9_10 = object : Migration(9, 10) {
@@ -407,6 +409,54 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_auto_reply_rules_ownerKey` ON `auto_reply_rules` (`ownerKey`)")
             }
         }
+        val MIGRATION_25_26 = object : Migration(25, 26) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `guest_messages` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `ownerKey` TEXT NOT NULL,
+                        `conversationId` TEXT NOT NULL,
+                        `packageName` TEXT NOT NULL,
+                        `senderDisplay` TEXT NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `messageFingerprint` TEXT NOT NULL,
+                        `timestamp` INTEGER NOT NULL,
+                        `expiresAt` INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_guest_messages_ownerKey_conversationId_timestamp` ON `guest_messages` (`ownerKey`, `conversationId`, `timestamp`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_guest_messages_expiresAt` ON `guest_messages` (`expiresAt`)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `guest_public_info` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `ownerKey` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_guest_public_info_ownerKey` ON `guest_public_info` (`ownerKey`)")
+
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `guest_reply_diagnostics` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `ownerKey` TEXT NOT NULL,
+                        `conversationId` TEXT NOT NULL,
+                        `packageName` TEXT NOT NULL,
+                        `senderDisplay` TEXT NOT NULL,
+                        `mode` TEXT NOT NULL,
+                        `deliveryStatus` TEXT NOT NULL,
+                        `modelName` TEXT,
+                        `latencyMs` INTEGER NOT NULL,
+                        `errorDetail` TEXT,
+                        `timestamp` INTEGER NOT NULL
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_guest_reply_diagnostics_ownerKey_timestamp` ON `guest_reply_diagnostics` (`ownerKey`, `timestamp`)")
+            }
+        }
 
         @Volatile
         private var INSTANCE: AppDatabase? = null
@@ -421,7 +471,7 @@ abstract class AppDatabase : RoomDatabase() {
                 .addMigrations(
                     MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, 
                     MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, 
-                     MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25
+                     MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26
                 )
                 .build()
                 INSTANCE = instance

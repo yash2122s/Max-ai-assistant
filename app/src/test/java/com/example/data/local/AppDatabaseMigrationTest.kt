@@ -246,4 +246,39 @@ class AppDatabaseMigrationTest {
         helper.close()
         target.delete()
     }
+
+    @Test
+    fun testMigration25To26CreatesWhatsAppGuestTables() {
+        val target = context.getDatabasePath("migration_25_26_test.db")
+        target.parentFile?.mkdirs()
+        target.delete()
+        val config = androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(target.name)
+            .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(25) {
+                override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                    db.execSQL("CREATE TABLE IF NOT EXISTS `auto_reply_rules` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `triggerKeyword` TEXT NOT NULL, `replyMessage` TEXT NOT NULL, `targetContact` TEXT, `enabled` INTEGER NOT NULL, `ownerKey` TEXT NOT NULL DEFAULT 'legacy', `updatedAt` INTEGER NOT NULL DEFAULT 0)")
+                    db.execSQL("INSERT INTO auto_reply_rules VALUES (1, '*', 'Hi', '+919999999999', 1, 'legacy', 0)")
+                }
+                override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+            })
+            .build()
+        val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(config)
+        val db = helper.writableDatabase
+
+        AppDatabase.MIGRATION_25_26.migrate(db)
+
+        val tables = mutableSetOf<String>()
+        db.query("SELECT name FROM sqlite_master WHERE type='table'").use { cursor ->
+            while (cursor.moveToNext()) tables += cursor.getString(0)
+        }
+        assertTrue(tables.contains("guest_messages"))
+        assertTrue(tables.contains("guest_public_info"))
+        assertTrue(tables.contains("guest_reply_diagnostics"))
+        db.query("SELECT COUNT(*) FROM auto_reply_rules").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(1, cursor.getInt(0))
+        }
+        helper.close()
+        target.delete()
+    }
 }

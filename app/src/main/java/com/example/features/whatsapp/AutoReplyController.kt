@@ -148,6 +148,18 @@ object AutoReplyController {
                 return
             }
 
+            val mode = WhatsAppConversationMode.fromString(settings.whatsappConversationMode)
+            if (mode != WhatsAppConversationMode.FIXED) {
+                val parsed = WhatsAppNotificationParser.parse(
+                    com.example.memory.account.MemoryAccountScope.capture().ownerKey,
+                    sbn
+                )
+                if (parsed != null) {
+                    GuestConversationCoordinator.handleParsedNotification(context, parsed, sbn)
+                    return
+                }
+            }
+
             if (settings.whatsappAutoReplyScope == "SELECTED") {
                 val selectedContacts = settings.whatsappSelectedContacts
                 val isAllowed = ContactResolver.isSenderInSelectedContacts(sender, selectedContacts) ||
@@ -388,12 +400,52 @@ object AutoReplyController {
         }
     }
 
+    internal fun findMatchingRule(
+        context: Context,
+        rules: List<com.example.data.local.AutoReplyRule>,
+        sender: String,
+        message: String
+    ): com.example.data.local.AutoReplyRule? {
+        return rules.firstOrNull {
+            it.enabled && !it.targetContact.isNullOrBlank() &&
+                (ContactResolver.matchesSelectedContact(sender, it.targetContact) ||
+                    matchesDeviceContactNumber(context, sender, setOf(it.targetContact))) &&
+                matchesRuleKeyword(message, it.triggerKeyword)
+        } ?: rules.firstOrNull {
+            it.enabled && it.targetContact.isNullOrBlank() && matchesRuleKeyword(message, it.triggerKeyword)
+        }
+    }
+
+    internal fun proposeConfirmationFromGuestAi(
+        context: Context,
+        sbn: StatusBarNotification,
+        sender: String,
+        incomingMessage: String,
+        proposedReply: String
+    ) {
+        val confirmation = PendingReplyConfirmation(
+            packageName = sbn.packageName,
+            sender = sender,
+            incomingMessage = incomingMessage,
+            proposedReply = proposedReply
+        )
+        pendingConfirmations[confirmation.confirmationId] = confirmation
+        activeSbnMap[confirmation.confirmationId] = sbn
+        NotificationHelper.showPendingReplyNotification(
+            context = context,
+            confirmationId = confirmation.confirmationId,
+            sender = sender,
+            incomingMessage = incomingMessage,
+            proposedReply = proposedReply
+        )
+    }
+
     private fun matchesRuleKeyword(message: String, keyword: String): Boolean {
         val trimmed = keyword.trim()
         return trimmed.isBlank() || trimmed == "*" || MatchEngine.matches(message, trimmed)
     }
 
-    private fun matchesDeviceContactNumber(
+    internal fun matchesDeviceContactNumber(
         context: Context,
         sender: String,
         selectedContacts: Set<String>

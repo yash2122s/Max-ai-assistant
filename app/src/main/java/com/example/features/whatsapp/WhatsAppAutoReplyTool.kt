@@ -37,6 +37,7 @@ class WhatsAppAutoReplyTool : Tool {
                 .ifBlank { json.optString("message") }
                 .trim()
             val keyword = json.optString("keyword", "*").trim().ifBlank { "*" }
+            val mode = json.optString("mode", "").trim().uppercase()
             val enabled = if (json.has("enabled")) json.optBoolean("enabled", true) else true
             val autoSend = if (json.has("auto_send")) json.optBoolean("auto_send", true) else true
 
@@ -72,6 +73,13 @@ class WhatsAppAutoReplyTool : Tool {
             settings.isWhatsAppAutoReplyEnabled = true
             settings.whatsappAutoReplyScope = "SELECTED"
             settings.isAutoSendWithoutConfirmation = autoSend
+            if (mode in setOf("FIXED", "AI_CONVERSATION", "HYBRID")) {
+                settings.whatsappConversationMode = mode
+                if (mode != "FIXED") settings.whatsappGuestAiConsentAccepted = true
+            } else if (replyMessage.isBlank()) {
+                settings.whatsappConversationMode = "AI_CONVERSATION"
+                settings.whatsappGuestAiConsentAccepted = true
+            }
             settings.whatsappSelectedContacts = settings.whatsappSelectedContacts.toMutableSet().apply {
                 add(contact)
             }

@@ -63,68 +63,38 @@ open class WhatsAppNotificationService : NotificationListenerService() {
             return
         }
 
-        val notification = sbn.notification ?: return
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0 ||
-            (notification.flags and Notification.FLAG_LOCAL_ONLY) != 0) {
-            return
-        }
-        val extras = notification.extras ?: return
+        val ownerKey = com.example.memory.account.MemoryAccountScope.capture().ownerKey
+        val parsed = WhatsAppNotificationParser.parse(ownerKey, sbn) ?: return
 
-        // Ignore group chats
-        val isGroup = extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false)
-        if (isGroup) {
+        val settings = com.example.data.preferences.SettingsManager.getInstance(applicationContext)
+        if (parsed.isGroup && settings.whatsappExcludeGroups) {
             Log.d("WhatsAppNotifService", "Ignoring group conversation")
             return
         }
 
-        var title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
-        var text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: return
-
-        // Parse MessagingStyle if available
-        val messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-        if (messages != null && messages.isNotEmpty()) {
-            val parsedMessages = Notification.MessagingStyle.Message.getMessagesFromBundleArray(messages)
-            if (parsedMessages.isNotEmpty()) {
-                val latestMessage = parsedMessages.last()
-                val msgText = latestMessage.text?.toString()
-                val senderPerson = latestMessage.senderPerson
-                val senderName = senderPerson?.name?.toString() ?: latestMessage.sender?.toString()
-                
-                if (msgText != null && !senderName.isNullOrBlank()) {
-                    title = senderName
-                    text = msgText
-                } else if (msgText != null) {
-                    text = msgText
-                }
-            }
-        }
-
-        // Skip standard non-message notifications
-        if (title.lowercase() == "whatsapp" || text.lowercase().contains("checking for new messages")) {
-            return
-        }
-
-        val dedupKey = "${sbn.key}|${sbn.postTime}|${title.hashCode()}|${text.hashCode()}"
+        val latestIncoming = parsed.messages.lastOrNull { !it.isOutgoingSelf }
+        val latestAny = parsed.messages.last()
+        val dedupKey = "${parsed.conversationId}|${latestAny.fingerprint}|${sbn.postTime}"
         synchronized(recentNotificationKeys) {
             if (recentNotificationKeys.containsKey(dedupKey)) return
             recentNotificationKeys[dedupKey] = System.currentTimeMillis()
         }
 
-        Log.d("WhatsAppNotifService", "Received WhatsApp notification pkg=$pkg textLen=${text.length}")
+        Log.d("WhatsAppNotifService", "Received WhatsApp notification pkg=$pkg count=${parsed.messages.size}")
 
-        // Hardening check: register SBN in active SBN map before handling
-        AutoReplyController.updateSbn(title, sbn)
+        if (latestIncoming != null) {
+            AutoReplyController.updateSbn(latestIncoming.sender, sbn)
+        }
 
         serviceScope.launch {
             try {
-                AutoReplyController.handleIncoming(
+                GuestConversationCoordinator.handleParsedNotification(
                     context = applicationContext,
-                    sender = title,
-                    message = text,
+                    parsed = parsed,
                     sbn = sbn
                 )
             } catch (e: Exception) {
-                Log.e("WhatsAppNotifService", "Error in AutoReplyController", e)
+                Log.e("WhatsAppNotifService", "Error in GuestConversationCoordinator", e)
             }
         }
     }
