@@ -419,7 +419,6 @@ class ConnectionManager(
         webSocketClient?.sendInterruptionSignalToServer()
     }
 
-    @Synchronized
     private var screenShareJob: Job? = null
     private val _sharingScreen = kotlinx.coroutines.flow.MutableStateFlow(false)
     val sharingScreen: kotlinx.coroutines.flow.StateFlow<Boolean> get() = _sharingScreen
