@@ -1,6 +1,7 @@
 package com.example.ui.permissions
 
 import android.Manifest
+import android.app.role.RoleManager
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -66,7 +67,17 @@ class PermissionsViewModel(application: Application) : AndroidViewModel(applicat
             alarmManager?.canScheduleExactAlarms() ?: true
         } else true
 
-        val items = listOf(
+        val callerRole = if (Build.VERSION.SDK_INT >= 29) {
+            context.getSystemService(RoleManager::class.java)?.takeIf {
+                it.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING)
+            }?.let {
+                PermissionItemState("caller_id", "Caller ID & spam", "Identify incoming calls for spoken announcements",
+                    it.isRoleHeld(RoleManager.ROLE_CALL_SCREENING), false, PermissionCategory.COMMUNICATIONS)
+            }
+        } else null
+
+        val items = listOfNotNull(
+            callerRole,
             PermissionItemState("accessibility", "Accessibility Service", "Required for UI tree analysis, clicking, typing, and app automation", isAccessibility, true, PermissionCategory.CORE_SYSTEM),
             PermissionItemState("overlay", "Display Over Other Apps", "Required for floating capsule HUD and instant AI overlay", isOverlay, true, PermissionCategory.CORE_SYSTEM),
             PermissionItemState("battery", "Ignore Battery Optimizations", "Keeps MAX voice engine and background automation loop active", isBattery, true, PermissionCategory.CORE_SYSTEM),

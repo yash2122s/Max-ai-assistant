@@ -50,6 +50,7 @@
     <attribution android:tag="voice_chat" android:label="@string/app_name" />
 
     <queries>
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
         <package android:name="org.telegram.messenger" />
@@ -187,6 +188,15 @@
                 <action android:name="com.example.ACTION_CANCEL_GOAL" />
             </intent-filter>
         </receiver>
+
+        <service
+            android:name=".features.calls.MaxCallScreeningService"
+            android:exported="true"
+            android:permission="android.permission.BIND_SCREENING_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.CallScreeningService" />
+            </intent-filter>
+        </service>
 
         <receiver
             android:name=".receiver.IncomingCallReceiver"

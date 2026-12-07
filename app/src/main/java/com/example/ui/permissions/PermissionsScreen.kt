@@ -60,7 +60,12 @@ fun PermissionsScreen(
     }
 
     val onPermissionItemClick: (PermissionItemState) -> Unit = { item ->
-        if (viewModel.isRuntimePermission(item.id)) {
+        if (item.id == "caller_id" && android.os.Build.VERSION.SDK_INT >= 29) {
+            val roles = context.getSystemService(android.app.role.RoleManager::class.java)
+            if (!item.isGranted && roles != null) {
+                context.startActivity(roles.createRequestRoleIntent(android.app.role.RoleManager.ROLE_CALL_SCREENING))
+            }
+        } else if (viewModel.isRuntimePermission(item.id)) {
             val permissions = viewModel.getRuntimePermissions(item.id)
             if (permissions.isNotEmpty()) {
                 runtimePermissionLauncher.launch(permissions)

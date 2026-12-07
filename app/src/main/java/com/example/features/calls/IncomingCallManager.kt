@@ -53,6 +53,7 @@ object IncomingCallManager {
 
     private val isHandlingCall = AtomicBoolean(false)
     private val isProcessingDecision = AtomicBoolean(false)
+    private var announcementJob: Job? = null
     private var decisionTimeoutJob: Job? = null
 
     fun transitionTo(newState: IncomingCallFlowState) {
@@ -118,10 +119,7 @@ object IncomingCallManager {
             if (!number.isNullOrBlank() && currentPhoneNumber.isNullOrBlank()) {
                 Log.d(TAG, "Updating incoming number for active ringing call: $number")
                 currentPhoneNumber = number
-                scope.launch {
-                    val identity = resolveIdentity(context, number)
-                    currentCallerIdentity = identity
-                }
+
             }
             Log.d(TAG, "Call already active (state=$currentCallState), ignoring duplicate broadcast")
             return
@@ -136,11 +134,17 @@ object IncomingCallManager {
         transitionTo(IncomingCallFlowState.INCOMING_CALL_RINGING)
         Log.d(TAG, "[CALL_DETECTED] Incoming call ringing detected")
 
-        scope.launch {
+        currentPhoneNumber = number
+        announcementJob = scope.launch {
             try {
-                val identity = resolveIdentity(context, number)
+                val initialNumber = currentPhoneNumber
+                var identity = resolveIdentity(context, initialNumber)
+                val updatedNumber = currentPhoneNumber
+                if (initialNumber.isNullOrBlank() && !updatedNumber.isNullOrBlank()) {
+                    identity = resolveIdentity(context, updatedNumber)
+                }
+                ensureActive()
                 currentCallerIdentity = identity
-                currentPhoneNumber = number
                 Log.d(TAG, "[CALLER_RESOLUTION_RESULT] Resolved caller identity: '$identity'")
 
                 transitionTo(IncomingCallFlowState.INCOMING_CALL_ANNOUNCING)
@@ -148,6 +152,8 @@ object IncomingCallManager {
 
                 val engine = AssistantLifecycleManager.getOrCreateEngine(context)
                 engine.announceIncomingCall(identity)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error handling incoming call: ${e.message}", e)
                 terminateCallAssistantSession(context)
@@ -215,6 +221,8 @@ object IncomingCallManager {
 
     fun terminateCallAssistantSession(context: Context) {
         Log.d(TAG, "[CLEANUP_STARTED] Terminating call assistant session and releasing audio/voice resources")
+        announcementJob?.cancel()
+        announcementJob = null
         transitionTo(IncomingCallFlowState.INCOMING_CALL_CLEANUP)
 
         decisionTimeoutJob?.cancel()

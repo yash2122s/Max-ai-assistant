@@ -727,7 +727,7 @@ class AssistantEngine(private val context: Context) {
             cleaned.contains("చూడు")
     }
 
-    fun announceIncomingCall(caller: String, rawNumber: String? = null) {
+    suspend fun announceIncomingCall(caller: String, rawNumber: String? = null) {
         val callerDisplay = if (caller.equals("Unknown caller", ignoreCase = true) ||
             caller.equals("unknown number", ignoreCase = true) ||
             caller.startsWith("an unknown", ignoreCase = true)) {
@@ -740,21 +740,12 @@ class AssistantEngine(private val context: Context) {
         conversationManager.addMessage("MAX", prompt)
         AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", prompt))
         
+        val spoken = com.example.features.calls.speakCaller(context, prompt)
         val wasConnected = connectionManager.isConnected()
-        if (!wasConnected) {
-            connectionManager.connect()
-        }
-        
-        stateMachine.transitionTo(SessionState.STREAMING_AUDIO)
-        connectionManager.sendText(prompt)
-        
-        // Automatically start listening for user's voice decision (Accept/Reject)
-        localExecutionScope.launch {
-            delay(400)
-            startListening()
-            com.example.automation.IncomingCallManager.onListeningStarted(context, wasConnectedBeforeCall = wasConnected)
-            android.util.Log.d("AssistantEngine", "[VOICE_LISTENING_STARTED] Incoming call voice listening started")
-        }
+        if (!wasConnected) connectionManager.connect()
+        if (!spoken) connectionManager.sendText(prompt)
+        startListening()
+        com.example.automation.IncomingCallManager.onListeningStarted(context, wasConnectedBeforeCall = wasConnected)
     }
 
     fun start() {
