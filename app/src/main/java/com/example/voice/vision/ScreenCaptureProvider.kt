@@ -24,6 +24,7 @@ object ScreenCaptureProvider {
     private val captureCounter = java.util.concurrent.atomic.AtomicInteger(0)
 
     fun captureCompressedJpeg(allowShellFallback: Boolean = true): ByteArray? {
+        if (LiveVision.phase.value.sharing) return LiveVision.requestDetail()
         val count = captureCounter.incrementAndGet()
         val timestamp = System.currentTimeMillis()
         Log.d(TAG, "[VisionTelemetry] captureCompressedJpeg #$count invoked at $timestamp")

@@ -18,6 +18,7 @@ class NotificationsViewModel(application: Application) : AndroidViewModel(applic
 
     private val _isAutoReplyEnabled = MutableStateFlow(settingsManager.isAutoReplyEnabled)
     private val _isWhatsAppAutoReplyEnabled = MutableStateFlow(settingsManager.isWhatsAppAutoReplyEnabled)
+    private val _isAutoSendWithoutConfirmation = MutableStateFlow(settingsManager.isAutoSendWithoutConfirmation)
     private val _isAiFallbackEnabled = MutableStateFlow(settingsManager.isAiFallbackEnabled)
     private val _quickReplies = MutableStateFlow(settingsManager.quickReplies)
     private val _whatsappAutoReplyScope = MutableStateFlow(settingsManager.whatsappAutoReplyScope)
@@ -34,6 +35,7 @@ class NotificationsViewModel(application: Application) : AndroidViewModel(applic
     private data class NotificationSettingsTuple(
         val isAutoReplyEnabled: Boolean,
         val isWhatsAppAutoReplyEnabled: Boolean,
+        val isAutoSendWithoutConfirmation: Boolean,
         val isAiFallbackEnabled: Boolean,
         val quickReplies: String,
         val whatsappAutoReplyScope: String,
@@ -42,14 +44,16 @@ class NotificationsViewModel(application: Application) : AndroidViewModel(applic
 
     private data class WhatsAppScopeTuple(
         val scope: String,
-        val contacts: Set<String>
+        val contacts: Set<String>,
+        val autoSend: Boolean
     )
 
     private val _whatsAppScopeFlow = combine(
         _whatsappAutoReplyScope,
-        _selectedContacts
-    ) { scope, contacts ->
-        WhatsAppScopeTuple(scope, contacts)
+        _selectedContacts,
+        _isAutoSendWithoutConfirmation
+    ) { scope, contacts, autoSend ->
+        WhatsAppScopeTuple(scope, contacts, autoSend)
     }
 
     private val _settingsFlow = combine(
@@ -62,6 +66,7 @@ class NotificationsViewModel(application: Application) : AndroidViewModel(applic
         NotificationSettingsTuple(
             isAutoReplyEnabled = autoReply,
             isWhatsAppAutoReplyEnabled = waAutoReply,
+            isAutoSendWithoutConfirmation = waScope.autoSend,
             isAiFallbackEnabled = aiFallback,
             quickReplies = replies,
             whatsappAutoReplyScope = waScope.scope,
@@ -93,6 +98,7 @@ class NotificationsViewModel(application: Application) : AndroidViewModel(applic
         NotificationsUiState(
             isAutoReplyEnabled = settings.isAutoReplyEnabled,
             isWhatsAppAutoReplyEnabled = settings.isWhatsAppAutoReplyEnabled,
+            isAutoSendWithoutConfirmation = settings.isAutoSendWithoutConfirmation,
             isAiFallbackEnabled = settings.isAiFallbackEnabled,
             quickReplies = settings.quickReplies,
             whatsappAutoReplyScope = settings.whatsappAutoReplyScope,
@@ -119,6 +125,11 @@ class NotificationsViewModel(application: Application) : AndroidViewModel(applic
     fun toggleWhatsAppAutoReply(enabled: Boolean) {
         _isWhatsAppAutoReplyEnabled.value = enabled
         settingsManager.isWhatsAppAutoReplyEnabled = enabled
+    }
+
+    fun toggleAutoSendWithoutConfirmation(enabled: Boolean) {
+        _isAutoSendWithoutConfirmation.value = enabled
+        settingsManager.isAutoSendWithoutConfirmation = enabled
     }
 
     fun setWhatsAppAutoReplyScope(scope: String) {

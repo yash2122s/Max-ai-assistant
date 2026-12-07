@@ -87,6 +87,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private var ignoredActivity: com.example.automation.activity.AgentActivityState? = null
     private var lastFinalText: String? = null
     @Volatile private var activeAccountSession = MemoryAccountScope.capture()
+    private val handledEventIds = object : LinkedHashSet<String>() {
+        fun addBounded(id: String): Boolean {
+            if (contains(id)) return false
+            if (size >= 128) iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+            add(id)
+            return true
+        }
+    }
 
     private fun resetAccount(session: MemorySession) {
         activeAccountSession = session
@@ -295,12 +303,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             assistantUseCase.events.collect { event ->
                 when (event) {
                     is AssistantEvent.TextTranscribed -> {
+                        if (event.ownerKey != activeAccountSession.ownerKey || !MemoryAccountScope.isCurrent(activeAccountSession)) return@collect
+                        if (!synchronized(handledEventIds) { handledEventIds.addBounded(event.eventId) }) return@collect
                         val isUser = event.role.equals("You", ignoreCase = true) || event.role.equals("user", ignoreCase = true)
                         if (isUser) {
                             val userText = event.text.trim()
                             beginTurn()
                             isModelIdle = false
-                            if (userText.isNotEmpty() && userText != lastPersistedUserText) {
+                            if (userText.isNotEmpty() && event.persist && userText != lastPersistedUserText) {
                                 lastPersistedUserText = userText
                                 persistChatMessage("user", userText)
                             }
@@ -333,9 +343,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     is AssistantEvent.ResponseChunk -> {
+                        if (event.ownerKey != activeAccountSession.ownerKey || !MemoryAccountScope.isCurrent(activeAccountSession)) return@collect
                         handleIncomingAiChunk(event.text)
                     }
                     is AssistantEvent.TurnComplete -> {
+                        if (event.ownerKey != activeAccountSession.ownerKey || !MemoryAccountScope.isCurrent(activeAccountSession)) return@collect
                         handleAiTurnComplete(event.fullText)
                     }
                     is AssistantEvent.AudioRmsChanged -> {
@@ -368,12 +380,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     is AssistantEvent.ErrorOccurred -> {
+                        if (event.ownerKey != activeAccountSession.ownerKey || !MemoryAccountScope.isCurrent(activeAccountSession)) return@collect
                         suppressResponseUntilNextTurn = true
                         finish(AssistantPhase.FAILED, event.message)
                         _uiState.update { it.copy(error = event.message, isThinking = false) }
                         _uiEvents.tryEmit(HomeUiEvent.ShowSnackbar("Assistant error: ${event.message}"))
                     }
                     is AssistantEvent.NeedsUserInput -> {
+                        if (event.ownerKey != activeAccountSession.ownerKey || !MemoryAccountScope.isCurrent(activeAccountSession)) return@collect
                         terminalPhase = null
                         isModelIdle = true
                         waitingQuestion = event.question
@@ -488,8 +502,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val generation = turnGeneration
         refreshPresentation()
 
-        // P1.2 — typed reply to a pending approval (Allow / Cancel)
-        if (com.example.automation.approval.ApprovalCoordinator.hasPending()) {
+        // P1.2 — typed reply to a pending approval (Allow / Cancel); unrelated questions proceed normally
+        if (com.example.automation.approval.ApprovalCoordinator.hasPending() &&
+            com.example.automation.approval.ApprovalCoordinator.parseReply(trimmed) != com.example.automation.approval.ApprovalCoordinator.ReplyIntent.OTHER
+        ) {
             viewModelScope.launch {
                 withContext(Dispatchers.IO) {
                     val ctx = com.example.automation.approval.ApprovalCoordinator.context()
@@ -597,36 +613,36 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // P1.4 — typed reply to a pending habit routine suggestion
+        // P1.4 — typed reply to a pending habit routine suggestion; unrelated questions proceed normally
         if (com.example.automation.habits.HabitSuggestionCoordinator.hasPending()) {
-            viewModelScope.launch {
-                val intent = com.example.automation.approval.ApprovalCoordinator.parseReply(trimmed)
-                when (intent) {
-                    com.example.automation.approval.ApprovalCoordinator.ReplyIntent.APPROVE -> {
-                        val ctx = com.example.automation.habits.HabitSuggestionCoordinator.context()
-                            ?: getApplication<Application>()
-                        val result = withContext(Dispatchers.IO) { try {
-                            com.example.automation.habits.HabitSuggestionCoordinator.approveAndRun(ctx)
-                        } catch (e: Exception) {
-                            "Could not create routine: ${e.message}"
-                        } }
-                        if (generation != turnGeneration) return@launch
-                        _uiState.update { it.copy(isThinking = false) }
-                        com.example.voice.assistant.AssistantEventBus.emit(
-                            com.example.voice.assistant.AssistantEvent.TextTranscribed("MAX", result)
-                        )
+            val intent = com.example.automation.approval.ApprovalCoordinator.parseReply(trimmed)
+            if (intent != com.example.automation.approval.ApprovalCoordinator.ReplyIntent.OTHER) {
+                viewModelScope.launch {
+                    when (intent) {
+                        com.example.automation.approval.ApprovalCoordinator.ReplyIntent.APPROVE -> {
+                            val ctx = com.example.automation.habits.HabitSuggestionCoordinator.context()
+                                ?: getApplication<Application>()
+                            val result = withContext(Dispatchers.IO) { try {
+                                com.example.automation.habits.HabitSuggestionCoordinator.approveAndRun(ctx)
+                            } catch (e: Exception) {
+                                "Could not create routine: ${e.message}"
+                            } }
+                            if (generation != turnGeneration) return@launch
+                            _uiState.update { it.copy(isThinking = false) }
+                            com.example.voice.assistant.AssistantEventBus.emit(
+                                com.example.voice.assistant.AssistantEvent.TextTranscribed("MAX", result, ownerKey = accountSession.ownerKey)
+                            )
+                        }
+                        com.example.automation.approval.ApprovalCoordinator.ReplyIntent.DENY ->
+                            com.example.automation.habits.HabitSuggestionCoordinator.cancel()
+                        com.example.automation.approval.ApprovalCoordinator.ReplyIntent.OTHER -> Unit
                     }
-                    com.example.automation.approval.ApprovalCoordinator.ReplyIntent.DENY ->
-                        com.example.automation.habits.HabitSuggestionCoordinator.cancel()
-                    com.example.automation.approval.ApprovalCoordinator.ReplyIntent.OTHER -> Unit
-                }
-                if (generation != turnGeneration) return@launch
-                if (intent != com.example.automation.approval.ApprovalCoordinator.ReplyIntent.OTHER) {
+                    if (generation != turnGeneration) return@launch
                     _uiState.update { it.copy(isThinking = false) }
                     refreshPresentation()
                 }
+                return
             }
-            return
         }
 
         // Check if there is an active paused plan waiting for user input

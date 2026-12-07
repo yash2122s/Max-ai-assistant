@@ -38,8 +38,8 @@ class AudioRecorder {
     }
 
     private var audioRecord: AudioRecord? = null
-    private var isRecording = false
-    private var recordingThread: Thread? = null
+    @Volatile private var isRecording = false
+    @Volatile private var recordingThread: Thread? = null
     private var actualSampleRate = TARGET_SAMPLE_RATE
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
@@ -140,13 +140,13 @@ class AudioRecorder {
 
             recordingThread = Thread({
                 try {
-                    while (isRecording) {
-                    val shortsRead = audioRecord?.read(buffer, 0, buffer.size) ?: 0
+                    while (isRecording && Thread.currentThread() === recordingThread) {
+                    val shortsRead = selectedRecord.read(buffer, 0, buffer.size)
                     if (shortsRead < 0) {
                         Log.w(TAG, "AudioRecord.read failed with code $shortsRead")
                         break
                     }
-                    if (shortsRead > 0) {
+                    if (shortsRead > 0 && isRecording && Thread.currentThread() === recordingThread) {
                         // Resample to 16kHz if hardware captured at another rate
                         val targetShorts: ShortArray
                         val targetCount: Int
@@ -165,7 +165,7 @@ class AudioRecorder {
 
                             // Echo suppression: mute microphone chunks sent to Gemini Live while speaker is actively speaking
                             val isSpeakerActive = com.example.utils.AudioPlaybackManager.isPlaying()
-                            if (isSpeakerActive) {
+                            if (isSpeakerActive && echoCanceler?.enabled != true) {
                                 // Zero-out PCM data to silence self-voice feedback
                                 val silentBuffer = ByteArray(targetCount * 2)
                                 onAudioChunk(silentBuffer)
@@ -209,11 +209,8 @@ class AudioRecorder {
     @Synchronized
     fun stopRecording() {
         isRecording = false
-        try {
-            recordingThread?.join(1000)
-        } catch (e: InterruptedException) {
-            Log.w(TAG, "Interrupted while joining recording thread", e)
-        }
+        // stop() unblocks the recorder read. Joining here deadlocks with the worker finalizer.
+        runCatching { audioRecord?.stop() }
         recordingThread = null
         try {
             echoCanceler?.apply {
@@ -236,7 +233,6 @@ class AudioRecorder {
         try {
             audioRecord?.apply {
                 if (state == AudioRecord.STATE_INITIALIZED) {
-                    stop()
                     release()
                 }
             }

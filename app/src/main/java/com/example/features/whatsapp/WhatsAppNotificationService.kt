@@ -17,6 +17,9 @@ open class WhatsAppNotificationService : NotificationListenerService() {
 
     companion object {
         private var instance: WhatsAppNotificationService? = null
+        private val recentNotificationKeys = object : LinkedHashMap<String, Long>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 128
+        }
         fun getInstance(): WhatsAppNotificationService? = instance
     }
 
@@ -61,6 +64,10 @@ open class WhatsAppNotificationService : NotificationListenerService() {
         }
 
         val notification = sbn.notification ?: return
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0 ||
+            (notification.flags and Notification.FLAG_LOCAL_ONLY) != 0) {
+            return
+        }
         val extras = notification.extras ?: return
 
         // Ignore group chats
@@ -97,7 +104,13 @@ open class WhatsAppNotificationService : NotificationListenerService() {
             return
         }
 
-        Log.d("WhatsAppNotifService", "Received notification from $title: $text")
+        val dedupKey = "${sbn.key}|${sbn.postTime}|${title.hashCode()}|${text.hashCode()}"
+        synchronized(recentNotificationKeys) {
+            if (recentNotificationKeys.containsKey(dedupKey)) return
+            recentNotificationKeys[dedupKey] = System.currentTimeMillis()
+        }
+
+        Log.d("WhatsAppNotifService", "Received WhatsApp notification pkg=$pkg textLen=${text.length}")
 
         // Hardening check: register SBN in active SBN map before handling
         AutoReplyController.updateSbn(title, sbn)

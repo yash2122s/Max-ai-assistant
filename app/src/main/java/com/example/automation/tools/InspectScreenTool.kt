@@ -27,6 +27,11 @@ class InspectScreenTool : Tool {
 
     override suspend fun execute(context: Context, request: ExecutionRequest): ToolResult =
         withContext(Dispatchers.IO) {
+            if (com.example.voice.vision.LiveVision.phase.value.sharing) {
+                val available = com.example.voice.vision.LiveVision.requestDetail() != null
+                return@withContext ToolResult(success = available, toolName = name, message =
+                    if (available) "Use the latest user-shared frame for this inspection." else "Shared screen is unavailable.")
+            }
             val service = JarvisAccessibilityService.instance
                 ?: ServiceRegistry.get<JarvisAccessibilityService>(ServiceType.ACCESSIBILITY)
                 ?: return@withContext ToolResult(

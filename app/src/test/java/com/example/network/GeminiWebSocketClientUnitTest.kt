@@ -378,7 +378,7 @@ class GeminiWebSocketClientUnitTest {
             {
                 "serverContent": {
                     "inputTranscription": {
-                        "text": "Open WhatsApp"
+                        "text": "Open WhatsApp", "finished": true
                     }
                 }
             }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancel
 
 data class AssistantUiState(
     val sessionState: SessionState = SessionState.IDLE,
@@ -152,6 +153,8 @@ class AssistantVoiceController {
             }
         }
     }
+
+    fun close() = scope.cancel()
 
     fun toggleMic() {
         viewModel.toggleRecording()

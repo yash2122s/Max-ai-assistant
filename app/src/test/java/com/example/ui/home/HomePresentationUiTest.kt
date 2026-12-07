@@ -28,7 +28,7 @@ class HomePresentationUiTest {
 
     @Test fun idleRendersWithVoiceControl() {
         compose.setContent { HomePreviewContent(AssistantPhase.IDLE) }
-        compose.onNodeWithText("Ready").assertIsDisplayed()
+        compose.onAllNodesWithText("Ready").onFirst().assertIsDisplayed()
         compose.onNodeWithContentDescription("Start voice input").assertIsDisplayed()
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/max-home-idle.png")
     }

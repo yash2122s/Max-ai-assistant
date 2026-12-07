@@ -14,8 +14,20 @@ class StreamingResponseManager(
     private val onStateTransition: (SessionState) -> Unit
 ) {
     private val currentTurnText = StringBuilder()
+    @Volatile private var acceptingTurnOutput = true
+    @Volatile private var turnEpoch = 0L
+
+    fun beginTurn(): Long {
+        acceptingTurnOutput = true
+        firstAudioLogged = false
+        synchronized(currentTurnText) { currentTurnText.clear() }
+        return ++turnEpoch
+    }
+
+    fun isAcceptingTurnOutput(): Boolean = acceptingTurnOutput
 
     fun handleIncomingText(text: String) {
+        if (!acceptingTurnOutput) return
         val sanitized = com.example.utils.InternalReasoningFilter.sanitizeDelta(text)
         if (sanitized.isEmpty()) return
         AssistantLogger.recordFirstTranscript()
@@ -38,6 +50,7 @@ class StreamingResponseManager(
     private var firstAudioLogged = false
 
     fun handleIncomingAudio(audioData: ByteArray, onRmsChanged: (Float) -> Unit) {
+        if (!acceptingTurnOutput) return
         if (!firstAudioLogged) {
             firstAudioLogged = true
             android.util.Log.d("VoiceLatency", "[VoiceLatency] first_audio ts=${System.currentTimeMillis()}")
@@ -47,7 +60,20 @@ class StreamingResponseManager(
         audioPlayer.play(audioData, onRmsChanged)
     }
 
-    fun handleTurnComplete() {
+    fun discardInterruptedTurn() {
+        acceptingTurnOutput = false
+        turnEpoch++
+        synchronized(currentTurnText) { currentTurnText.clear() }
+        firstAudioLogged = false
+        stopAllPlayback()
+    }
+
+    fun handleTurnComplete(): String {
+        if (!acceptingTurnOutput) {
+            synchronized(currentTurnText) { currentTurnText.clear() }
+            firstAudioLogged = false
+            return ""
+        }
         android.util.Log.d("VoiceLatency", "[VoiceLatency] response_complete ts=${System.currentTimeMillis()}")
         android.util.Log.d("GeminiFlow", "[GeminiFlow] thinking_cleared (turn_complete)")
         firstAudioLogged = false
@@ -63,6 +89,7 @@ class StreamingResponseManager(
         }
         onStateTransition(SessionState.CONNECTED)
         AssistantEventBus.emit(AssistantEvent.TurnComplete(verifiedText))
+        return verifiedText
     }
 
     fun handleToolCall(callId: String, toolName: String, args: String) {
@@ -94,7 +121,8 @@ class StreamingResponseManager(
     }
 
     fun handleUserSpeaking() {
-        stopAllPlayback()
+        discardInterruptedTurn()
+        beginTurn()
     }
 
     fun stopAllPlayback() {

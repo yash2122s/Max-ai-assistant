@@ -428,6 +428,11 @@ object KeyboardController {
         Log.d(TAG, "pressEnter() called for targetField=\"$targetField\"")
 
         val initialRoot = service?.rootInActiveWindow ?: JarvisAccessibilityService.getActiveRoot()
+        val draftTextBefore = initialRoot?.let { root ->
+            val focused = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Exception) { null }
+            val candidate = focused ?: InputTargetResolver.findAllEditableNodes(root).firstOrNull { !it.text.isNullOrBlank() }
+            try { candidate?.text?.toString()?.trim()?.takeIf { it.isNotBlank() } } catch (_: Exception) { null }
+        }
         val initialSignature = when {
             initialRoot == null -> ""
             service != null -> service.getScreenSignature(initialRoot)
@@ -440,6 +445,17 @@ object KeyboardController {
             dispatchAccepted = true
             val verified = initialSignature.isNotBlank() && verifySubmissionTransition(initialSignature, service)
             if (verified) {
+                if (draftTextBefore != null) {
+                    val postRoot = service?.rootInActiveWindow ?: JarvisAccessibilityService.getActiveRoot()
+                    val stillUnsubmitted = postRoot != null && InputTargetResolver.findAllEditableNodes(postRoot).any { node ->
+                        try { node.text?.toString()?.trim() == draftTextBefore } catch (_: Exception) { false }
+                    }
+                    if (stillUnsubmitted) {
+                        lastFailure = "$method did not submit or clear the input text"
+                        Log.w(TAG, "[SUBMIT_VERIFY] status=UNVERIFIED (text still in input) method=$method targetField=\"$targetField\"")
+                        return null
+                    }
+                }
                 Log.i(TAG, "[SUBMIT_VERIFY] status=VERIFIED method=$method targetField=\"$targetField\"")
                 return ToolResult(
                     success = true,
@@ -492,7 +508,7 @@ object KeyboardController {
         // Tier 2: Grounded on-screen Search / Go / Done / Submit button
         val buttonRoot = service?.rootInActiveWindow ?: JarvisAccessibilityService.getActiveRoot()
         if (buttonRoot != null && service != null) {
-            val searchButtons = listOf("Search", "Go", "Done", "Submit", "OK", "Enter", "వెతుకు", "శోధించు")
+            val searchButtons = listOf("Send", "పంపు", "Search", "Go", "Done", "Submit", "OK", "Enter", "వెతుకు", "శోధించు")
             for (label in searchButtons) {
                 val res = UiTargetResolver.resolve(query = label, rootNode = buttonRoot)
                 if (res.success && res.matchedNode != null) {

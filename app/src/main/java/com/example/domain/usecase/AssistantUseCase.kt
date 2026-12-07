@@ -171,12 +171,15 @@ class AssistantUseCase(private val context: Context) {
             android.util.Log.i("AssistantUseCase", "GoalPlanner returned unverified result for '$text'. Failing over to Gemini Live conversation.")
         }
 
-        val ragContext = try {
-            com.example.rag.engine.RagEngine.getInstance(appContext).buildContextForQuery(text)
-        } catch (e: Exception) {
-            android.util.Log.w("AssistantUseCase", "RAG context build non-fatal warning: ${e.message}")
-            ""
-        }
+        val shouldRunRag = isPersonalMemoryQuery(text) || text.trim().split(Regex("\\s+")).size >= 5
+        val ragContext = if (shouldRunRag) {
+            try {
+                com.example.rag.engine.RagEngine.getInstance(appContext).buildContextForQuery(text)
+            } catch (e: Exception) {
+                android.util.Log.w("AssistantUseCase", "RAG context build non-fatal warning: ${e.message}")
+                ""
+            }
+        } else ""
 
         val replyLanguage = com.example.domain.policy.LanguagePolicy
             .resolveResponseLanguage(text, settings.languagePreference).displayName
@@ -211,7 +214,12 @@ class AssistantUseCase(private val context: Context) {
             text
         }
 
-        getEngine().sendTextMessage(userText = text, promptText = finalPrompt)
+        getEngine().sendTextMessage(
+            userText = text,
+            promptText = finalPrompt,
+            emitUserEvent = false,
+            skipLocalPrechecks = true
+        )
         return null
     }
 

@@ -124,7 +124,7 @@ fun HomeScreen(
     }
 
     MaxScreen(
-        auroraMode = AuroraMode.SUBTLE,
+        auroraMode = AuroraMode.NONE,
         showTopBar = false,
         scrollable = false,
         modifier = modifier
@@ -363,6 +363,7 @@ internal fun HomeScreenContent(
                     .background(Color.Transparent)
                     .padding(bottom = 8.dp)
             ) {
+                com.example.ui.settings.ScreenShareButton(modifier = Modifier.padding(horizontal = 16.dp), enabled = uiState.isMaxEnabled)
                 if (uiState.error != null) {
                     AssistantStatusStrip(presentation, uiState.isMaxEnabled,
                         onDismissError = onClearError)
@@ -709,7 +710,7 @@ internal fun IOSTopBar(
                         .background(
                             if (!isMaxEnabled) Color.White.copy(alpha = 0.4f)
                             else when (connectionState) {
-                                ConnectionState.CONNECTED -> MaxColors.extra.glow
+                                ConnectionState.CONNECTED -> MaxSemanticColors.success
                                 ConnectionState.CONNECTING -> MaxWarningApple
                                 else -> Color.White.copy(alpha = 0.4f)
                             }
@@ -870,121 +871,36 @@ internal fun IOSDashboardEmptyState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
-        // Assistant Orb Hero with Luminous Telemetry
         item {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                // Clean Greeting & Subtitle
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "Hello Yash",
-                        style = MaxType.Title,
-                        color = MaxSemanticColors.textPrimary
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = "Your Autonomous AI Partner",
-                        style = MaxType.Body,
-                        color = MaxSemanticColors.textSecondary
-                    )
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Assistant", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+                Crossfade(presentation.label, animationSpec = tween(150), label = "Voice status") { status ->
+                    Text(status, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-
-                LiveAssistantOrb(presentation, audioRms, onMicClick)
-
-                RotatingSuggestions(
-                    suggestions = listOf(
-                        "Open Chrome",
-                        "Send a WhatsApp message",
-                        "Set an alarm for 7 AM",
-                        "Split screen apps",
-                        "Read my screen"
-                    ),
-                    onSuggestionClick = onPromptSelected
-                )
-
-                Text(
-                    text = "Tap the mic to talk to MAX",
-                    style = MaxType.Caption,
-                    color = MaxSemanticColors.textSecondary
-                )
-            }
-        }
-
-        // 2x2 Quick Automations Grid
-        item {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "QUICK AUTOMATIONS",
-                        style = MaxType.Eyebrow,
-                        color = MaxSemanticColors.textSecondary
-                    )
-                    Text(
-                        text = "View all →",
-                        style = MaxType.Caption,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaxSemanticColors.accentCyan,
-                        modifier = Modifier.clickable { showCapabilitiesSheet = true }
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    MaxQuickAutomationCard(
-                        title = "WhatsApp AI",
-                        subtitle = "Automated chat flows",
-                        badge = "Flow",
-                        icon = androidx.compose.material.icons.Icons.AutoMirrored.Rounded.Chat,
-                        onClick = { onPromptSelected("Send a WhatsApp message") },
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    MaxQuickAutomationCard(
-                        title = "Screen Vision",
-                        subtitle = "Analyze active screen",
-                        badge = "Vision",
-                        icon = androidx.compose.material.icons.Icons.Rounded.Visibility,
-                        onClick = { onSendTextMessage("Read my screen") },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    MaxQuickAutomationCard(
-                        title = "Device Control",
-                        subtitle = "Automate settings & apps",
-                        badge = "Tools",
-                        icon = androidx.compose.material.icons.Icons.Rounded.Tune,
-                        onClick = { showCapabilitiesSheet = true },
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    MaxQuickAutomationCard(
-                        title = "Live Search",
-                        subtitle = "Real-time AI research",
-                        badge = "Search",
-                        icon = androidx.compose.material.icons.Icons.Rounded.Search,
-                        onClick = { onPromptSelected("Search the web for news") },
-                        modifier = Modifier.weight(1f)
-                    )
+                Button(onClick = onMicClick, shape = RoundedCornerShape(12.dp), modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(Icons.Rounded.Mic, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Talk to MAX")
                 }
             }
         }
-
+        item {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Shortcuts", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = { showCapabilitiesSheet = true }) { Text("View all") }
+                }
+                Surface(shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                    Column {
+                        HomeShortcut("Windows laptop", Icons.Rounded.Computer) { onNavigateTo(com.example.ui.navigation.MaxDestinations.DESKTOP_LINK) }
+                        HomeShortcut("Read my screen", Icons.Rounded.Visibility) { onSendTextMessage("Read my screen") }
+                        HomeShortcut("WhatsApp message", Icons.AutoMirrored.Rounded.Chat) { onPromptSelected("Send a WhatsApp message") }
+                        HomeShortcut("Search the web", Icons.Rounded.Search) { onPromptSelected("Search the web for news") }
+                        HomeShortcut("Device controls", Icons.Rounded.Tune) { showCapabilitiesSheet = true }
+                    }
+                }
+            }
+        }
         // Quick Actions Row using TouchChip
         item {
             Row(
@@ -1344,6 +1260,16 @@ private fun IOSQuickActionsCard(
 // ─────────────────────────────────────────────────────────────────────────────
 // MARKDOWN TEXT RENDERER & CLIPBOARD HELPER
 // ─────────────────────────────────────────────────────────────────────────────
+
+@Composable
+private fun HomeShortcut(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
 
 private fun copyToClipboard(context: Context, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager

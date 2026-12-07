@@ -90,6 +90,7 @@ data class ServerContent(
 )
 
 data class InputTranscription(
+    val finished: Boolean = false,
     val text: String? = null
 )
 

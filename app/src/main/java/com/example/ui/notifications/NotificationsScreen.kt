@@ -117,7 +117,15 @@ fun NotificationsScreen(
                             selectedContacts = uiState.selectedContacts,
                             onScopeChange = { viewModel.setWhatsAppAutoReplyScope(it) },
                             onOpenPicker = { viewModel.openContactPicker() },
+                            onAddContact = { viewModel.addSelectedContact(it) },
                             onRemoveContact = { viewModel.removeSelectedContact(it) }
+                        )
+                        Spacer(modifier = Modifier.height(MaxDimensions.spaceXs))
+                        SwitchRow(
+                            title = "Auto-Send Without Confirmation",
+                            subtitle = "Send matching WhatsApp replies automatically",
+                            isChecked = uiState.isAutoSendWithoutConfirmation,
+                            onCheckedChange = { viewModel.toggleAutoSendWithoutConfirmation(it) }
                         )
                     }
 
@@ -372,8 +380,10 @@ private fun WhatsAppAudienceSection(
     selectedContacts: Set<String>,
     onScopeChange: (String) -> Unit,
     onOpenPicker: () -> Unit,
+    onAddContact: (String) -> Unit,
     onRemoveContact: (String) -> Unit
 ) {
+    var manualNumberInput by remember { mutableStateOf("") }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -414,6 +424,35 @@ private fun WhatsAppAudienceSection(
 
         if (scope == "SELECTED") {
             Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MaxTextField(
+                    value = manualNumberInput,
+                    onValueChange = { manualNumberInput = it },
+                    label = "WhatsApp Number or Name",
+                    placeholder = "+919876543210",
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        if (manualNumberInput.isNotBlank()) {
+                            onAddContact(manualNumberInput)
+                            manualNumberInput = ""
+                        }
+                    }
+                ) {
+                    Text(
+                        text = "Add",
+                        style = MaxType.Caption,
+                        fontWeight = FontWeight.Bold,
+                        color = MaxSemanticColors.accentCyan
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

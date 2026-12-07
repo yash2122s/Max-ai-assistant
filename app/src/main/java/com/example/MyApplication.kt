@@ -197,6 +197,7 @@ class MyApplication : Application() {
         ToolRegistry.register(com.example.automation.tools.InspectScreenTool())
         ToolRegistry.register(com.example.automation.tools.SpotifySearchTool())
         ToolRegistry.register(com.example.automation.tools.InstagramBulkUnlikeTool())
+        ToolRegistry.register(com.example.features.whatsapp.WhatsAppAutoReplyTool())
 
         VerificationRegistry.freeze()
         ToolRegistry.freeze()

@@ -3,6 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -189,6 +190,8 @@
             </intent-filter>
         </receiver>
 
+        <activity android:name=".voice.vision.ProjectionConsentActivity" android:exported="false" android:excludeFromRecents="true" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <service android:name=".voice.vision.LiveProjectionService" android:exported="false" android:foregroundServiceType="mediaProjection" />
         <service
             android:name=".features.calls.MaxCallScreeningService"
             android:exported="true"

@@ -93,6 +93,7 @@ object MaxRuntimeManager {
     fun disableMax(context: Context) {
         val appContext = context.applicationContext
         val settings = SettingsManager(appContext)
+        com.example.voice.vision.LiveVision.stop(appContext)
         settings.isMaxEnabled = false
         _isMaxEnabledFlow.value = false
         Log.i(TAG, "MAX master state changed -> DISABLED (Halting all MAX-owned runtime work)")

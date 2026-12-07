@@ -56,7 +56,7 @@ class LiveProtocolRegressionTest {
         val config = setup.getJSONObject("generationConfig")
         assertEquals("AUDIO", config.getJSONArray("responseModalities").getString(0))
         assertFalse(config.has("thinkingConfig"))
-        assertTrue(setup.getJSONObject("proactivity").getBoolean("proactiveVideo"))
+        assertFalse(setup.has("proactivity"))
         assertEquals("Aoede", config.getJSONObject("speechConfig").getJSONObject("voiceConfig").getString("voice"))
     }
 

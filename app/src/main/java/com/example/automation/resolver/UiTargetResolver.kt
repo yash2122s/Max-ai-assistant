@@ -412,6 +412,9 @@ object UiTargetResolver {
     ): ScoredCandidate {
         var nodeText = node.text?.toString()?.trim() ?: ""
         val nodeDesc = node.contentDescription?.toString()?.trim() ?: ""
+        val nodeHint = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            try { node.hintText?.toString()?.trim() ?: "" } catch (_: Exception) { "" }
+        } else ""
 
         // JARVIS migration: coalesce descendant text for clickable rows
         if (nodeText.isBlank() && nodeDesc.isBlank() && node.isClickable && node.childCount > 0) {
@@ -457,9 +460,15 @@ object UiTargetResolver {
         } else if (nodeDesc.equals(query, ignoreCase = true)) {
             baseScore = 0.95f
             matchType = "EXACT_DESC"
+        } else if (nodeHint.equals(query, ignoreCase = true)) {
+            baseScore = 0.95f
+            matchType = "EXACT_HINT"
         } else if (semanticAliases.any { it.equals(nodeDesc, ignoreCase = true) }) {
             baseScore = 0.93f
             matchType = "EXACT_ALIAS_DESC"
+        } else if (nodeHint.isNotBlank() && semanticAliases.any { it.equals(nodeHint, ignoreCase = true) }) {
+            baseScore = 0.92f
+            matchType = "EXACT_ALIAS_HINT"
         } else if (nodeId.equals(q, ignoreCase = true)) {
             baseScore = 0.94f
             matchType = "EXACT_RES_ID"

@@ -44,6 +44,7 @@ fun AssistantHud(
     modifier: Modifier = Modifier
 ) {
     val controller = remember { AssistantVoiceController() }
+    DisposableEffect(controller) { onDispose { controller.close() } }
     val uiState by controller.uiState.collectAsState()
 
     // Determine current Siri glow state
@@ -73,6 +74,8 @@ fun AssistantHud(
             state = siriState,
             rms = uiState.visualizerRms
         )
+
+        com.example.ui.settings.ScreenShareButton(Modifier.align(Alignment.TopCenter).statusBarsPadding())
 
         // Ultra-minimal floating capsule for captions & live status
         val showCaption = uiState.error != null ||

@@ -26,19 +26,7 @@ import java.io.ByteArrayOutputStream
 internal fun LiveSessionOptions(state: SettingsUiState, vm: SettingsViewModel) {
     val ctx = LocalContext.current
     var voice by remember(state.liveVoiceName) { mutableStateOf(state.liveVoiceName) }
-    Text("Gemini 4 Live")
-    Row {
-        listOf("AUTO", "FAST", "DEEP").forEach { mode ->
-            FilterChip(selected = state.modelRoutingMode == mode, onClick = { vm.updateModelRoutingMode(mode) }, label = { Text(mode) })
-        }
-    }
-    if (state.modelRoutingMode == "DEEP") {
-        Row {
-            listOf("LOW", "MEDIUM", "HIGH").forEach { level ->
-                FilterChip(selected = state.thinkingLevel == level, onClick = { vm.updateThinkingLevel(level) }, label = { Text(level) })
-            }
-        }
-    }
+    Text("Fast mode · Native audio")
     OutlinedTextField(value = voice, onValueChange = { voice = it }, singleLine = true,
         label = { Text("Preset name or replicated voice ID") })
     Row {
@@ -46,12 +34,12 @@ internal fun LiveSessionOptions(state: SettingsUiState, vm: SettingsViewModel) {
         TextButton(onClick = { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
             Uri.parse("https://aistudio.google.com/live?model=gemini-4-live"))) }) { Text("Browse voices") }
     }
-    Text("Voice and thinking settings apply on the next connection.")
+    Text("Voice changes apply on the next connection.")
     ReplicateVoice(state.geminiApiKey, vm::updateLiveVoiceName)
     var manager by remember { mutableStateOf(ServiceRegistry.get<ConnectionManager>(ServiceType.LIVE_CONNECTION)) }
     var message by remember { mutableStateOf("") }
     var camera by remember { mutableStateOf(false) }
-    val sharing = manager?.sharingScreen?.collectAsState()?.value == true
+    val sharing = com.example.voice.vision.LiveVision.phase.collectAsState().value.sharing
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         camera = granted && manager?.supportsProactiveVideo() == true
         if (!granted) message = "Camera permission is required."
@@ -63,10 +51,8 @@ internal fun LiveSessionOptions(state: SettingsUiState, vm: SettingsViewModel) {
         }
     }
     Text("Proactive video sends shared frames to Google during your Live session.")
-    TextButton(enabled = !camera, onClick = {
-        if (sharing) manager?.stopScreenSharing()
-        else connection()?.let { if (!it.startScreenSharing()) message = "Screen sharing could not start." }
-    }) { Text(if (sharing) "Stop screen sharing" else "Share screen for 60 seconds") }
+    ScreenShareButton(enabled = !camera)
+    LiveVisionOptions()
     TextButton(enabled = !sharing, onClick = {
         if (camera) camera = false
         else if (connection() != null) {
@@ -74,6 +60,7 @@ internal fun LiveSessionOptions(state: SettingsUiState, vm: SettingsViewModel) {
             else permission.launch(Manifest.permission.CAMERA)
         }
     }) { Text(if (camera) "Stop camera" else "Share camera preview") }
+    LaunchedEffect(sharing) { if (sharing) camera = false }
     if (camera) manager?.let { LiveCamera(it) { camera = false } }
     if (message.isNotEmpty()) Text(message)
 }
@@ -85,12 +72,14 @@ private fun LiveCamera(manager: ConnectionManager, stop: () -> Unit) {
     val controller = remember(ctx) { LifecycleCameraController(ctx).apply { setEnabledUseCases(0) } }
     val preview = remember(ctx) { PreviewView(ctx).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }
     DisposableEffect(owner, controller) {
+        manager.cameraMode(true)
         controller.bindToLifecycle(owner)
         preview.controller = controller
-        onDispose { preview.controller = null; controller.unbind() }
+        onDispose { preview.controller = null; controller.unbind(); manager.cameraMode(false) }
     }
     AndroidView(factory = { preview }, modifier = Modifier.fillMaxWidth().height(180.dp))
     LaunchedEffect(manager, preview) {
+        while (manager.connectionState == com.example.network.ConnectionState.CONNECTING) delay(100)
         while (manager.supportsProactiveVideo() && owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
             preview.bitmap?.let { bitmap ->
                 val frame = withContext(Dispatchers.Default) {

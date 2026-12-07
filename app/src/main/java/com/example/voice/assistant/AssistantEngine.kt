@@ -47,6 +47,55 @@ class AssistantEngine(private val context: Context) {
     val autonomousCoordinator = com.example.automation.engine.AutonomousTaskCoordinator(localExecutionScope)
     private var voiceSessionStartTime: Long = 0L
 
+    private data class PendingToolClarification(
+        val toolName: String,
+        val action: String,
+        val argsJson: String,
+        val targetParam: String,
+        val originalText: String,
+        val createdAtMs: Long = System.currentTimeMillis()
+    )
+
+    private val activeTurnGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private val locallyHandledTurnGeneration = java.util.concurrent.atomic.AtomicLong(-1L)
+    private val quotaConsumedTurnGeneration = java.util.concurrent.atomic.AtomicLong(-1L)
+    private val processedTurnKeys = object : LinkedHashSet<String>() {
+        fun addBounded(key: String): Boolean {
+            if (contains(key)) return false
+            if (size >= 128) iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+            add(key)
+            return true
+        }
+    }
+    @Volatile private var pendingToolClarification: PendingToolClarification? = null
+
+    private fun isLocallyHandledTurn(): Boolean =
+        locallyHandledTurnGeneration.get() == activeTurnGeneration.get() && activeTurnGeneration.get() > 0L
+
+    private suspend fun consumeTurnQuotaOnce(turnGen: Long): com.example.firebase.manager.GateDecision {
+        val gate = (context.applicationContext as? com.example.MyApplication)?.entitlementGate
+            ?: return com.example.firebase.manager.GateDecision.AllowLifetime
+        if (!quotaConsumedTurnGeneration.compareAndSet(quotaConsumedTurnGeneration.get(), turnGen) &&
+            quotaConsumedTurnGeneration.get() == turnGen) {
+            return com.example.firebase.manager.GateDecision.AllowLifetime
+        }
+        return gate.checkAndConsumeQuota()
+    }
+
+    private fun formatQuotaBlockMessage(decision: com.example.firebase.manager.GateDecision): String = when (decision) {
+        is com.example.firebase.manager.GateDecision.BlockDailyLimitReached ->
+            "Daily free limit reached (${decision.messageCountToday}/${decision.limit} messages). Upgrade to Premium to continue."
+        is com.example.firebase.manager.GateDecision.BlockTrialExpired ->
+            "Your 7-day free trial has ended. Activate MAX Premium to continue."
+        is com.example.firebase.manager.GateDecision.BlockLicenseRevoked ->
+            "Your MAX license has been revoked by the issuer."
+        is com.example.firebase.manager.GateDecision.BlockLicenseInactive -> decision.reason
+        is com.example.firebase.manager.GateDecision.BlockNotAuthenticated ->
+            "Please sign in with Google to use MAX."
+        is com.example.firebase.manager.GateDecision.BlockError -> decision.message
+        else -> "Usage limit reached. Activate MAX Premium."
+    }
+
     init {
         com.example.automation.engine.TaskCancellationCoordinator.registerCancellationListener(this) {
             localExecutionScope.coroutineContext.cancelChildren()
@@ -55,21 +104,17 @@ class AssistantEngine(private val context: Context) {
             context = context,
             emotionEngine = emotionEngine,
             onMessageReceived = { text ->
+                if (isLocallyHandledTurn()) return@ConnectionManager
                 responseTimeoutJob?.cancel()
                 responseTimeoutJob = null
                 val sanitized = com.example.utils.InternalReasoningFilter.sanitizeDelta(text)
                 if (sanitized.isNotEmpty()) {
                     val verified = com.example.automation.engine.truth.ExecutionTruthCoordinator.validateOrCorrectAssistantResponse(sanitized)
-                    val lastMsg = conversationManager.getHistory().lastOrNull()
-                    if (lastMsg == null || lastMsg.content.trim() != verified.trim()) {
-                        conversationManager.addMessage("Gemini", verified)
-                    }
                     streamingResponseManager.handleIncomingText(verified)
-                    com.example.analytics.MaxActivityTracker.trackAiRequest(context, com.example.analytics.ActivityStatus.SUCCESS)
-                    com.example.analytics.MaxActivityTracker.trackChatRequest(context, com.example.analytics.ActivityStatus.SUCCESS)
                 }
             },
             onAudioReceived = { audioBytes ->
+                if (isLocallyHandledTurn()) return@ConnectionManager
                 responseTimeoutJob?.cancel()
                 responseTimeoutJob = null
                 streamingResponseManager.handleIncomingAudio(audioBytes) { rms ->
@@ -126,15 +171,15 @@ class AssistantEngine(private val context: Context) {
                     }
 
                     // Validate action necessity against explicit user intent (existing hard gate)
-                    // Diagnostic Voice Ingress logging
-                    android.util.Log.d("AssistantEngine", "[VOICE_INGRESS] functionName='$functionName', action='$action', json=$jsonStr")
+                    // Diagnostic Voice Ingress logging (redacted)
+                    android.util.Log.d("AssistantEngine", "[VOICE_INGRESS] functionName='$functionName', action='$action'")
                     if (lastUserText.isNotBlank()) {
-                        android.util.Log.d("AssistantEngine", "[VOICE_TRANSCRIPT] lastUserText='$lastUserText'")
+                        android.util.Log.d("AssistantEngine", "[VOICE_TRANSCRIPT] len=${lastUserText.length}")
                     }
 
                     val normalizedJson = com.example.automation.engine.ActionDispatcher.normalizeJson(jsonObj)
                     val normalizedAction = normalizedJson.optString("action", "NONE")
-                    android.util.Log.d("AssistantEngine", "[VOICE_NORMALIZE] normalizedAction='$normalizedAction', target='$target'")
+                    android.util.Log.d("AssistantEngine", "[VOICE_NORMALIZE] normalizedAction='$normalizedAction'")
 
                     val goalParam = jsonObj.optString("goal")
                         .ifEmpty { jsonObj.optString("query") }
@@ -391,6 +436,22 @@ class AssistantEngine(private val context: Context) {
 
                     // Feed automation execution outcome to Emotion Engine
                     val parsed = runCatching { org.json.JSONObject(enrichedResult) }.getOrNull()
+                    val execState = parsed?.optString("executionState") ?: ""
+                    val execStatus = parsed?.optString("status") ?: ""
+                    if (execState == "WAITING_FOR_INPUT" || execStatus == "needs_input") {
+                        val targetParam = parsed?.optString("targetParam")?.takeIf { it.isNotBlank() }
+                        if (targetParam != null) {
+                            pendingToolClarification = PendingToolClarification(
+                                toolName = functionName.ifBlank { resolvedAction },
+                                action = normalizedAction,
+                                argsJson = normalizedJson.toString(),
+                                targetParam = targetParam,
+                                originalText = lastUserText
+                            )
+                        }
+                    } else if (parsed?.optBoolean("success", false) == true || execState == "COMPLETED") {
+                        pendingToolClarification = null
+                    }
                     if (functionName == "task_completed" || normalizedAction == "TASK_COMPLETED") {
                         val completionAccepted = parsed?.optBoolean("completionAccepted", false) == true &&
                             parsed.optBoolean("success", false)
@@ -424,18 +485,29 @@ class AssistantEngine(private val context: Context) {
                 }
             },
             onInterimTranscription = { interimText ->
-                android.util.Log.d("AssistantEngine", "Interim voice caption: '$interimText'")
+                android.util.Log.d("AssistantEngine", "Interim voice caption len=${interimText.length}")
                 onInterimTranscriptionListener?.invoke(interimText)
             },
             onUserTranscription = { userText ->
                 handleUserTranscription(userText)
             },
+            onInterrupted = {
+                streamingResponseManager.discardInterruptedTurn()
+            },
             onTurnComplete = {
-                lastAuthoritativeTranscription = null
                 responseTimeoutJob?.cancel()
                 responseTimeoutJob = null
                 audioProcessor.reset()
-                streamingResponseManager.handleTurnComplete()
+                if (isLocallyHandledTurn()) {
+                    streamingResponseManager.discardInterruptedTurn()
+                    return@ConnectionManager
+                }
+                val completed = streamingResponseManager.handleTurnComplete()
+                if (completed.isNotBlank()) {
+                    conversationManager.addMessage("Gemini", completed)
+                    com.example.analytics.MaxActivityTracker.trackAiRequest(context, com.example.analytics.ActivityStatus.SUCCESS)
+                    com.example.analytics.MaxActivityTracker.trackChatRequest(context, com.example.analytics.ActivityStatus.SUCCESS)
+                }
                 autonomousCoordinator.onTurnComplete(connectionManager, audioPlayer, context)
             },
             onThoughtSummaryDelta = { delta, fullSummary ->
@@ -471,10 +543,9 @@ class AssistantEngine(private val context: Context) {
 
     private fun onLanguagePreferenceChanged(language: String) {
         if (connectionManager.updateLanguage(language)) {
-            lastAuthoritativeTranscription = null
             responseTimeoutJob?.cancel()
             responseTimeoutJob = null
-            streamingResponseManager.stopAllPlayback()
+            streamingResponseManager.discardInterruptedTurn()
             // The old turn's accumulated text belongs to the old language as well.
             streamingResponseManager = StreamingResponseManager(audioPlayer, toolRegistry,
                 { id, name, result -> connectionManager.sendToolResponse(id, name, result) },
@@ -483,45 +554,107 @@ class AssistantEngine(private val context: Context) {
     }
 
     var onInterimTranscriptionListener: ((String) -> Unit)? = null
-    private var lastAuthoritativeTranscription: String? = null
 
-    /**
-     * Routes spoken/typed user text. P1.2: an affirmative/negative reply to a
-     * pending approval is consumed here so confirmations work hands-free.
-     */
+    private fun isLikelyClarificationReply(text: String): Boolean {
+        val trimmed = text.trim().lowercase()
+        val words = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.isEmpty() || words.size > 4) return false
+        val newRequestPrefixes = listOf("what", "who", "when", "where", "why", "how", "open", "call", "send", "play", "turn", "set", "tell", "show", "check")
+        if (words.size >= 2 && newRequestPrefixes.any { words.first() == it }) return false
+        return true
+    }
+
+    private fun shouldRetrieveMemories(query: String): Boolean {
+        val trimmed = query.trim().lowercase()
+        if (trimmed.length < 8) return false
+        val trivial = setOf("hi", "hello", "hey", "ok", "okay", "yes", "no", "thanks", "thank you", "bye", "stop", "cancel", "sare", "ha", "avunu", "ledu")
+        if (trimmed in trivial) return false
+        val personalOrMemoryCue = trimmed.contains("my ") || trimmed.contains("i ") || trimmed.contains("me ") ||
+            trimmed.contains("na ") || trimmed.contains("naa ") || trimmed.contains("mera ") ||
+            trimmed.contains("remember") || trimmed.contains("prefer") || trimmed.contains("favorite") ||
+            trimmed.contains("favourite") || trimmed.contains("history") || trimmed.contains("last time") ||
+            trimmed.contains("about me") || trimmed.contains("name") || trimmed.contains("peru") ||
+            trimmed.contains("laptop") || trimmed.contains("project")
+        if (personalOrMemoryCue) return true
+        // Skip pure device commands; retrieve only for multi-word open-ended questions/advice
+        if (com.example.automation.engine.SemanticUiCommandParser.isDeterministicPrimitive(query)) return false
+        val words = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
+        return words.size >= 5 && (trimmed.contains("?") || words.first() in setOf("what", "how", "why", "when", "where", "which", "suggest", "recommend"))
+    }
+
     private fun handleUserTranscription(userText: String) {
         if (userText.isBlank()) return
-        if (userText == lastAuthoritativeTranscription) {
-            android.util.Log.d("AssistantEngine", "Skipping duplicate authoritative transcription for turn: '$userText'")
+        val turnKey = connectionManager.currentTurnIdentity()
+        val isNewKey = synchronized(processedTurnKeys) { processedTurnKeys.addBounded(turnKey) }
+        if (!isNewKey) {
+            android.util.Log.d("AssistantEngine", "Skipping duplicate authoritative transcription for turnKey=$turnKey")
             return
         }
-        lastAuthoritativeTranscription = userText
+        processCanonicalTurn(
+            userText = userText,
+            promptText = userText,
+            isVoice = true,
+            emitUserEvent = true
+        )
+    }
 
-        // Autonomous task stop / cancellation check on user speech
-        if (autonomousCoordinator.handleUserInterruption(userText)) {
-            streamingResponseManager.stopAllPlayback()
+    private fun processCanonicalTurn(
+        userText: String,
+        promptText: String,
+        isVoice: Boolean,
+        emitUserEvent: Boolean,
+        skipLocalPrechecks: Boolean = false
+    ) {
+        val trimmed = userText.trim()
+        if (trimmed.isEmpty()) return
+
+        val session = com.example.memory.account.MemoryAccountScope.capture()
+        if (!com.example.memory.account.MemoryAccountScope.isCurrent(session)) return
+
+        val turnGen = activeTurnGeneration.incrementAndGet()
+        locallyHandledTurnGeneration.set(-1L)
+        streamingResponseManager.beginTurn()
+
+        // Autonomous task stop / cancellation check
+        if (autonomousCoordinator.handleUserInterruption(trimmed)) {
+            locallyHandledTurnGeneration.set(turnGen)
+            streamingResponseManager.discardInterruptedTurn()
             connectionManager.sendInterruptionSignal()
-            val isTelugu = com.example.automation.computeruse.isTeluguGoal(userText)
+            val isTelugu = com.example.automation.computeruse.isTeluguGoal(trimmed)
             val stopMsg = if (isTelugu) "Task aapivesanu sir." else "Task stopped."
-            conversationManager.addMessage("MAX", stopMsg)
-            AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", stopMsg))
-            return
-        }
-
-        // 1. Pending approval reply routing (P1.2)
-        if (com.example.automation.approval.ApprovalCoordinator.hasPending()) {
-            val ctx = com.example.automation.approval.ApprovalCoordinator.context() ?: context
-            localExecutionScope.launch {
-                com.example.automation.approval.ApprovalCoordinator.handleReply(userText, ctx)
+            if (com.example.memory.account.MemoryAccountScope.isCurrent(session)) {
+                conversationManager.addMessage("MAX", stopMsg)
+                AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", stopMsg, ownerKey = session.ownerKey))
             }
             return
         }
 
-        // 2. Pending habit routine suggestion reply routing (P1.4)
+        // 1. Pending approval reply routing — NEVER swallow unrelated questions (ReplyIntent.OTHER falls through)
+        if (com.example.automation.approval.ApprovalCoordinator.hasPending()) {
+            val intent = com.example.automation.approval.ApprovalCoordinator.parseReply(trimmed)
+            if (intent != com.example.automation.approval.ApprovalCoordinator.ReplyIntent.OTHER) {
+                locallyHandledTurnGeneration.set(turnGen)
+                streamingResponseManager.discardInterruptedTurn()
+                connectionManager.sendInterruptionSignal()
+                val ctx = com.example.automation.approval.ApprovalCoordinator.context() ?: context
+                localExecutionScope.launch {
+                    if (!com.example.memory.account.MemoryAccountScope.isCurrent(session)) return@launch
+                    com.example.automation.approval.ApprovalCoordinator.handleReply(trimmed, ctx)
+                }
+                return
+            }
+        }
+
+        // 2. Pending habit routine suggestion reply routing — NEVER swallow unrelated questions
         if (com.example.automation.habits.HabitSuggestionCoordinator.hasPending()) {
-            val intent = com.example.automation.approval.ApprovalCoordinator.parseReply(userText)
+            val intent = com.example.automation.approval.ApprovalCoordinator.parseReply(trimmed)
             if (intent == com.example.automation.approval.ApprovalCoordinator.ReplyIntent.APPROVE) {
-                AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", "Creating the routine..."))
+                locallyHandledTurnGeneration.set(turnGen)
+                streamingResponseManager.discardInterruptedTurn()
+                connectionManager.sendInterruptionSignal()
+                if (com.example.memory.account.MemoryAccountScope.isCurrent(session)) {
+                    AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", "Creating the routine...", ownerKey = session.ownerKey))
+                }
                 val ctx = com.example.automation.habits.HabitSuggestionCoordinator.context() ?: context
                 localExecutionScope.launch {
                     val result = try {
@@ -529,179 +662,172 @@ class AssistantEngine(private val context: Context) {
                     } catch (e: Exception) {
                         "Could not create routine: ${e.message}"
                     }
-                    AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", result))
+                    if (!com.example.memory.account.MemoryAccountScope.isCurrent(session)) return@launch
+                    conversationManager.addMessage("MAX", result)
+                    AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", result, ownerKey = session.ownerKey))
                 }
                 return
             }
             if (intent == com.example.automation.approval.ApprovalCoordinator.ReplyIntent.DENY) {
+                locallyHandledTurnGeneration.set(turnGen)
+                streamingResponseManager.discardInterruptedTurn()
+                connectionManager.sendInterruptionSignal()
                 com.example.automation.habits.HabitSuggestionCoordinator.cancel()
                 return
             }
         }
 
-        val lowerUserText = userText.lowercase()
-        val looksLikeMemorySave = lowerUserText.contains("remember") ||
-            lowerUserText.contains("gurthu") || lowerUserText.contains("gurtu") ||
-            lowerUserText.contains("save memory") || lowerUserText.contains("note down") ||
-            lowerUserText.contains("memory lo") || lowerUserText.contains("yaad rakhna")
-        if (com.example.memory.retrieval.MemoryFactResolver.isMemoryQuery(userText) || looksLikeMemorySave) {
-            conversationManager.addMessage("You", userText)
-            AssistantEventBus.emit(AssistantEvent.TextTranscribed("You", userText))
+        // 3. Pending tool clarification (preserve original tool arguments while allowing unrelated questions)
+        val pendingClarification = pendingToolClarification?.takeIf {
+            System.currentTimeMillis() - it.createdAtMs < 90_000L
+        }
+        if (pendingClarification != null && isLikelyClarificationReply(trimmed)) {
+            val cancelIntent = com.example.automation.approval.ApprovalCoordinator.parseReply(trimmed)
+            if (cancelIntent == com.example.automation.approval.ApprovalCoordinator.ReplyIntent.DENY) {
+                pendingToolClarification = null
+                locallyHandledTurnGeneration.set(turnGen)
+                streamingResponseManager.discardInterruptedTurn()
+                connectionManager.sendInterruptionSignal()
+                val msg = "Cancelled."
+                conversationManager.addMessage("MAX", msg)
+                AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", msg, ownerKey = session.ownerKey))
+                return
+            }
+            pendingToolClarification = null
+            locallyHandledTurnGeneration.set(turnGen)
+            streamingResponseManager.discardInterruptedTurn()
+            connectionManager.sendInterruptionSignal()
+            if (emitUserEvent) {
+                conversationManager.addMessage("You", trimmed)
+                AssistantEventBus.emit(AssistantEvent.TextTranscribed("You", trimmed, ownerKey = session.ownerKey))
+            }
             localExecutionScope.launch {
-                val saved = com.example.memory.retrieval.MemoryFactResolver.extractAndSaveMemoryFact(context, userText)
-                val factResult = if (saved == null && com.example.memory.retrieval.MemoryFactResolver.isMemoryQuery(userText)) {
-                    com.example.memory.retrieval.MemoryFactResolver.resolve(context, userText)
-                } else null
-                val response = saved ?: factResult?.responseText
-                if (!response.isNullOrBlank()) {
-                    streamingResponseManager.stopAllPlayback()
-                    responseTimeoutJob?.cancel()
-                    responseTimeoutJob = null
-                    conversationManager.addMessage("MAX", response)
-                    AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", response))
-                    val currentPref = com.example.data.preferences.SettingsManager(context).languagePreference
-                    val resolved = com.example.domain.policy.LanguagePolicy.resolveResponseLanguage(userText, currentPref)
-                    val langDirective = when (resolved) {
-                        com.example.domain.policy.AssistantLanguage.TELUGU -> "natural spoken Telugu"
-                        com.example.domain.policy.AssistantLanguage.ENGLISH -> "natural spoken English"
-                        com.example.domain.policy.AssistantLanguage.HINDI -> "natural spoken Hindi"
-                        com.example.domain.policy.AssistantLanguage.TINGLISH -> "natural Tinglish"
+                val quotaDecision = consumeTurnQuotaOnce(turnGen)
+                if (!quotaDecision.isAllowed) {
+                    val blockMsg = formatQuotaBlockMessage(quotaDecision)
+                    if (com.example.memory.account.MemoryAccountScope.isCurrent(session)) {
+                        conversationManager.addMessage("MAX", blockMsg)
+                        AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", blockMsg, ownerKey = session.ownerKey))
+                        AssistantEventBus.emit(AssistantEvent.ErrorOccurred(ErrorType.PERMISSION, blockMsg, ownerKey = session.ownerKey))
                     }
-                    if (connectionManager.isConnected()) {
-                        connectionManager.sendInterruptionSignal()
-                        connectionManager.sendText("Speak this exact statement to the user in $langDirective: $response")
-                    }
-                } else {
-                    // A phrase containing "remember" is not necessarily a
-                    // memory command. Preserve ordinary conversation instead
-                    // of swallowing an unsupported/ambiguous utterance.
-                    sendTextMessageToModel(userText, userText, recordUserMessage = false)
+                    return@launch
                 }
+                val mergedArgs = runCatching { org.json.JSONObject(pendingClarification.argsJson) }.getOrDefault(org.json.JSONObject())
+                mergedArgs.put(pendingClarification.targetParam, trimmed)
+                mergedArgs.put("action", pendingClarification.action)
+                mergedArgs.put("last_input_transcription", "${pendingClarification.originalText} $trimmed".trim())
+                val resultStr = com.example.automation.engine.ActionDispatcher.dispatchWithResult(context, mergedArgs)
+                if (!com.example.memory.account.MemoryAccountScope.isCurrent(session)) return@launch
+                val resultObj = runCatching { org.json.JSONObject(resultStr) }.getOrNull()
+                val reply = resultObj?.optString("message")?.takeIf { it.isNotBlank() }
+                    ?: resultObj?.optString("reason")?.takeIf { it.isNotBlank() }
+                    ?: if (resultObj?.optBoolean("success", false) == true) "Done." else "Could not complete request."
+                conversationManager.addMessage("MAX", reply)
+                AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", reply, ownerKey = session.ownerKey))
             }
             return
         }
 
-        conversationManager.addMessage("You", userText)
-        AssistantEventBus.emit(AssistantEvent.TextTranscribed("You", userText))
-
-        val app = context.applicationContext as? com.example.MyApplication
-        val gate = app?.entitlementGate
-
-        // Voice quota gate check and real-time Memory Fact saving or retrieval
-        localExecutionScope.launch {
-            val quotaDecision = gate?.checkAndConsumeQuota() ?: com.example.firebase.manager.GateDecision.AllowLifetime
-            if (!quotaDecision.isAllowed) {
-                val blockMsg = when (quotaDecision) {
-                    is com.example.firebase.manager.GateDecision.BlockDailyLimitReached ->
-                        "Daily free limit reached (${quotaDecision.messageCountToday}/${quotaDecision.limit} messages). Upgrade to Premium to continue."
-                    is com.example.firebase.manager.GateDecision.BlockTrialExpired ->
-                        "Your 7-day free trial has ended. Activate MAX Premium to continue."
-                    is com.example.firebase.manager.GateDecision.BlockLicenseRevoked ->
-                        "Your MAX license has been revoked by the issuer."
-                    is com.example.firebase.manager.GateDecision.BlockLicenseInactive ->
-                        quotaDecision.reason
-                    is com.example.firebase.manager.GateDecision.BlockNotAuthenticated ->
-                        "Google Sign-In required to use MAX."
-                    is com.example.firebase.manager.GateDecision.BlockError ->
-                        quotaDecision.message
-                    else -> "Usage limit reached. Activate MAX Premium."
-                }
-                streamingResponseManager.stopAllPlayback()
-                connectionManager.sendInterruptionSignal()
-                conversationManager.addMessage("MAX", blockMsg)
-                AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", blockMsg))
-                AssistantEventBus.emit(AssistantEvent.ErrorOccurred(ErrorType.PERMISSION, blockMsg))
-                return@launch
-            }
-
-            val saveResult = com.example.memory.retrieval.MemoryFactResolver.extractAndSaveMemoryFact(context, userText)
-            if (saveResult != null) {
-                android.util.Log.i("AssistantEngine", "[VOICE_MEMORY_DIRECT_SAVE] Saved fact for '$userText': $saveResult")
-                streamingResponseManager.stopAllPlayback()
-                responseTimeoutJob?.cancel()
-                responseTimeoutJob = null
-                conversationManager.addMessage("MAX", saveResult)
-                AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", saveResult))
-                if (connectionManager.isConnected()) {
-                    connectionManager.sendInterruptionSignal()
-                    val currentPref = com.example.data.preferences.SettingsManager(context).languagePreference
-                    val resolved = com.example.domain.policy.LanguagePolicy.resolveResponseLanguage(userText, currentPref)
-                    val langDirective = when (resolved) {
-                        com.example.domain.policy.AssistantLanguage.TELUGU -> "natural spoken Telugu"
-                        com.example.domain.policy.AssistantLanguage.ENGLISH -> "natural spoken English"
-                        com.example.domain.policy.AssistantLanguage.HINDI -> "natural spoken Hindi"
-                        com.example.domain.policy.AssistantLanguage.TINGLISH -> "natural Tinglish"
-                    }
-                    // Interrupted Gemini so it does not echo or repeat duplicate response
-                }
-                return@launch
-            }
-
-            if (com.example.memory.retrieval.MemoryFactResolver.isMemoryQuery(userText)) {
-                val factResult = com.example.memory.retrieval.MemoryFactResolver.resolve(context, userText)
-                if (factResult != null && factResult.found) {
-                    android.util.Log.i("AssistantEngine", "[MEMORY_DIRECT_RESOLVE] Resolved memory fact for '$userText': ${factResult.responseText}")
-                    streamingResponseManager.stopAllPlayback()
-                    responseTimeoutJob?.cancel()
-                    responseTimeoutJob = null
-                    conversationManager.addMessage("MAX", factResult.responseText)
-                    AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", factResult.responseText))
-                    if (connectionManager.isConnected()) {
-                        connectionManager.sendInterruptionSignal()
-                        val currentPref = com.example.data.preferences.SettingsManager(context).languagePreference
-                        val resolved = com.example.domain.policy.LanguagePolicy.resolveResponseLanguage(userText, currentPref)
-                        val langDirective = when (resolved) {
-                            com.example.domain.policy.AssistantLanguage.TELUGU -> "natural spoken Telugu"
-                            com.example.domain.policy.AssistantLanguage.ENGLISH -> "natural spoken English"
-                            com.example.domain.policy.AssistantLanguage.HINDI -> "natural spoken Hindi"
-                            com.example.domain.policy.AssistantLanguage.TINGLISH -> "natural Tinglish"
-                        }
-                        // Interrupted Gemini so it does not echo or repeat duplicate response
-                    return@launch
-                    }
-                }
-            }
+        // Record authoritative user turn once
+        if (emitUserEvent) {
+            conversationManager.addMessage("You", trimmed)
+            AssistantEventBus.emit(AssistantEvent.TextTranscribed("You", trimmed, ownerKey = session.ownerKey, turnId = turnGen.toString()))
         }
 
-        // Update Emotion Engine state based on incoming speech
-        val (detectedEmotionEvent, currentEmotion) = emotionEngine.processUserText(userText)
+        // Update Emotion Engine state
+        val (detectedEmotionEvent, currentEmotion) = emotionEngine.processUserText(trimmed)
         if (detectedEmotionEvent != null) {
-            android.util.Log.d("AssistantEngine", "[EMOTION_EVENT] Detected: $detectedEmotionEvent | New state: ${currentEmotion.getDominantTraits()}")
+            android.util.Log.d("AssistantEngine", "[EMOTION_EVENT] Detected: $detectedEmotionEvent | Traits=${currentEmotion.getDominantTraits()}")
         }
-        if (com.example.automation.engine.SemanticUiCommandParser.isDeterministicPrimitive(userText) ||
-            com.example.automation.engine.GoalPlanner.resolveFastPathPlan(userText, context) != null) {
-            android.util.Log.i("AssistantEngine", "[DETERMINISTIC_VOICE_ROUTE] User speech is deterministic UI command: '$userText'. Intercepting locally with 0 Gemini calls.")
-            
-            // Immediately stop any Gemini speculative audio/text playback and send interruption signal to cloud turn
-            streamingResponseManager.stopAllPlayback()
+
+        // 4. Deterministic UI commands locally without Gemini
+        if (!skipLocalPrechecks && (!isVoice || !connectionManager.isConnected()) &&
+            (com.example.automation.engine.SemanticUiCommandParser.isDeterministicPrimitive(trimmed) ||
+                com.example.automation.engine.GoalPlanner.resolveFastPathPlan(trimmed, context) != null)
+        ) {
+            android.util.Log.i("AssistantEngine", "[DETERMINISTIC_ROUTE] Intercepting locally (isVoice=$isVoice)")
+            locallyHandledTurnGeneration.set(turnGen)
+            streamingResponseManager.discardInterruptedTurn()
             connectionManager.sendInterruptionSignal()
             responseTimeoutJob?.cancel()
             responseTimeoutJob = null
-            
-            // Execute locally through GoalPlanner
-            executeLocalGoal(userText)
+            executeLocalGoal(trimmed, turnGen, session)
             return
         }
 
-        // If in incoming call decision window, check if userText contains call decision
-        if (com.example.automation.IncomingCallManager.isListeningForCallDecision()) {
-            val decision = com.example.automation.IncomingCallManager.parseCallDecision(userText)
+        // Incoming call decision check for voice
+        if (isVoice && com.example.automation.IncomingCallManager.isListeningForCallDecision()) {
+            val decision = com.example.automation.IncomingCallManager.parseCallDecision(trimmed)
             if (decision != null) {
-                android.util.Log.d("AssistantEngine", "[CALL_DECISION_DETECTED] Voice decision: $decision from text '$userText'")
+                android.util.Log.d("AssistantEngine", "[CALL_DECISION_DETECTED] decision=$decision")
                 com.example.automation.IncomingCallManager.handleCallDecision(context, decision)
             }
         }
 
-        if (isVisionQuery(userText)) {
+        // Vision query check for voice (when Screen Share is OFF, use on-demand screenshot)
+        if (isVoice && isVisionQuery(trimmed) && !com.example.voice.vision.LiveVision.phase.value.sharing) {
             localExecutionScope.launch {
-                android.util.Log.d("AssistantEngine", "Vision query detected in voice input: '$userText'. Capturing fresh screen...")
                 val jpeg = ScreenCaptureProvider.captureCompressedJpeg()
-                if (jpeg != null && jpeg.isNotEmpty()) {
+                if (jpeg != null && jpeg.isNotEmpty() && com.example.memory.account.MemoryAccountScope.isCurrent(session)) {
                     connectionManager.sendVideoFrame(jpeg)
-                    android.util.Log.d("AssistantEngine", "Fresh screen frame sent to Gemini Live for voice query (${jpeg.size} bytes)")
-                } else {
-                    android.util.Log.w("AssistantEngine", "Fresh screen capture returned null for voice query")
+                    android.util.Log.d("AssistantEngine", "Fresh screen frame sent for voice query (${jpeg.size} bytes)")
                 }
+            }
+        }
+
+        // 5. Centralized entitlement gate + local memory save/query BEFORE model output
+        localExecutionScope.launch {
+            if (!com.example.memory.account.MemoryAccountScope.isCurrent(session)) return@launch
+            val quotaDecision = consumeTurnQuotaOnce(turnGen)
+            if (!quotaDecision.isAllowed) {
+                locallyHandledTurnGeneration.set(turnGen)
+                val blockMsg = formatQuotaBlockMessage(quotaDecision)
+                streamingResponseManager.discardInterruptedTurn()
+                connectionManager.sendInterruptionSignal()
+                if (com.example.memory.account.MemoryAccountScope.isCurrent(session)) {
+                    conversationManager.addMessage("MAX", blockMsg)
+                    AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", blockMsg, ownerKey = session.ownerKey))
+                    AssistantEventBus.emit(AssistantEvent.ErrorOccurred(ErrorType.PERMISSION, blockMsg, ownerKey = session.ownerKey))
+                }
+                return@launch
+            }
+
+            if (!skipLocalPrechecks) {
+                val saveResult = com.example.memory.retrieval.MemoryFactResolver.extractAndSaveMemoryFact(context, trimmed)
+                if (saveResult != null) {
+                    locallyHandledTurnGeneration.set(turnGen)
+                    streamingResponseManager.discardInterruptedTurn()
+                    connectionManager.sendInterruptionSignal()
+                    responseTimeoutJob?.cancel()
+                    responseTimeoutJob = null
+                    android.util.Log.i("AssistantEngine", "[MEMORY_DIRECT_SAVE] Saved fact len=${saveResult.length}")
+                    if (com.example.memory.account.MemoryAccountScope.isCurrent(session)) {
+                        conversationManager.addMessage("MAX", saveResult)
+                        AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", saveResult, ownerKey = session.ownerKey))
+                    }
+                    return@launch
+                }
+
+                if (com.example.memory.retrieval.MemoryFactResolver.isMemoryQuery(trimmed)) {
+                    val factResult = com.example.memory.retrieval.MemoryFactResolver.resolve(context, trimmed)
+                    if (factResult != null && factResult.found) {
+                        locallyHandledTurnGeneration.set(turnGen)
+                        streamingResponseManager.discardInterruptedTurn()
+                        connectionManager.sendInterruptionSignal()
+                        responseTimeoutJob?.cancel()
+                        responseTimeoutJob = null
+                        android.util.Log.i("AssistantEngine", "[MEMORY_DIRECT_RESOLVE] Resolved fact len=${factResult.responseText.length}")
+                        if (com.example.memory.account.MemoryAccountScope.isCurrent(session)) {
+                            conversationManager.addMessage("MAX", factResult.responseText)
+                            AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", factResult.responseText, ownerKey = session.ownerKey))
+                        }
+                        return@launch
+                    }
+                }
+            }
+
+            if (!isVoice) {
+                sendTextMessageToModel(trimmed, promptText, turnGen, session)
             }
         }
     }
@@ -804,7 +930,6 @@ class AssistantEngine(private val context: Context) {
         }
         
         // Interrupt Gemini audio playback if user starts speaking (barge-in)
-        lastAuthoritativeTranscription = null
         streamingResponseManager.handleUserSpeaking()
         connectionManager.sendInterruptionSignal()
         if (!connectionManager.isConnected()) {
@@ -822,6 +947,7 @@ class AssistantEngine(private val context: Context) {
                     connectionManager.sendAudio(chunk)
                 },
                 onRmsChanged = { rms ->
+                    if (audioProcessor.isSpeechDetected()) connectionManager.noteVoiceActivity()
                     AssistantEventBus.emit(AssistantEvent.AudioRmsChanged(rms))
                 }
             )
@@ -860,59 +986,37 @@ class AssistantEngine(private val context: Context) {
         }
     }
 
-    fun sendTextMessage(userText: String, promptText: String = userText) {
-        val app = context.applicationContext as? com.example.MyApplication
-        val gate = app?.entitlementGate
-
-        // Intercept deterministic UI commands locally without Gemini
-        if (com.example.automation.engine.SemanticUiCommandParser.isDeterministicPrimitive(userText) ||
-            com.example.automation.engine.GoalPlanner.resolveFastPathPlan(userText, context) != null) {
-            android.util.Log.i("AssistantEngine", "[DETERMINISTIC_TEXT_ROUTE] Text is deterministic UI command: '$userText'. Intercepting locally with 0 Gemini calls.")
-            conversationManager.addMessage("You", userText)
-            AssistantEventBus.emit(AssistantEvent.TextTranscribed("You", userText))
-            executeLocalGoal(userText)
-            return
-        }
-
-        // Intercept memory fact saving directly
-        localExecutionScope.launch {
-            val saveResult = com.example.memory.retrieval.MemoryFactResolver.extractAndSaveMemoryFact(context, userText)
-            if (saveResult != null) {
-                gate?.checkAndConsumeQuota()
-                android.util.Log.i("AssistantEngine", "[MEMORY_DIRECT_TEXT_SAVE] Saved fact for '$userText': $saveResult")
-                conversationManager.addMessage("You", userText)
-                AssistantEventBus.emit(AssistantEvent.TextTranscribed("You", userText))
-                conversationManager.addMessage("MAX", saveResult)
-                AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", saveResult))
-                return@launch
-            }
-
-            // Intercept personal memory queries directly
-            if (com.example.memory.retrieval.MemoryFactResolver.isMemoryQuery(userText)) {
-                val factResult = com.example.memory.retrieval.MemoryFactResolver.resolve(context, userText)
-                if (factResult != null && factResult.found) {
-                    gate?.checkAndConsumeQuota()
-                    android.util.Log.i("AssistantEngine", "[MEMORY_DIRECT_TEXT_RESOLVE] Resolved memory fact for '$userText': ${factResult.responseText}")
-                    conversationManager.addMessage("You", userText)
-                    AssistantEventBus.emit(AssistantEvent.TextTranscribed("You", userText))
-                    conversationManager.addMessage("MAX", factResult.responseText)
-                    AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", factResult.responseText))
-                    return@launch
-                }
-            }
-
-            // Update Emotion Engine state based on incoming text message
-            val (detectedEmotionEvent, currentEmotion) = emotionEngine.processUserText(userText)
-            if (detectedEmotionEvent != null) {
-                android.util.Log.d("AssistantEngine", "[EMOTION_EVENT_TEXT] Detected: $detectedEmotionEvent | New state: ${currentEmotion.getDominantTraits()}")
-            }
-
-        sendTextMessageToModel(userText, promptText)
-        }
+    fun sendTextMessage(
+        userText: String,
+        promptText: String = userText,
+        emitUserEvent: Boolean = true,
+        skipLocalPrechecks: Boolean = false
+    ) {
+        processCanonicalTurn(
+            userText = userText,
+            promptText = promptText,
+            isVoice = false,
+            emitUserEvent = emitUserEvent,
+            skipLocalPrechecks = skipLocalPrechecks
+        )
     }
 
-    private fun executeLocalGoal(userText: String) {
+    private fun executeLocalGoal(
+        userText: String,
+        turnGen: Long,
+        session: com.example.memory.account.MemorySession
+    ) {
         localExecutionScope.launch {
+            val quotaDecision = consumeTurnQuotaOnce(turnGen)
+            if (!quotaDecision.isAllowed) {
+                val blockMsg = formatQuotaBlockMessage(quotaDecision)
+                if (com.example.memory.account.MemoryAccountScope.isCurrent(session)) {
+                    conversationManager.addMessage("MAX", blockMsg)
+                    AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", blockMsg, ownerKey = session.ownerKey))
+                    AssistantEventBus.emit(AssistantEvent.ErrorOccurred(ErrorType.PERMISSION, blockMsg, ownerKey = session.ownerKey))
+                }
+                return@launch
+            }
             val reply = try {
                 val result = com.example.automation.engine.GoalPlanner.planAndExecute(context, userText)
                 autonomousCoordinator.cancel("Deterministic local goal completed")
@@ -923,7 +1027,9 @@ class AssistantEngine(private val context: Context) {
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 autonomousCoordinator.cancel("Deterministic local goal cancelled")
-                AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", "Task cancelled; remaining steps not executed."))
+                if (com.example.memory.account.MemoryAccountScope.isCurrent(session)) {
+                    AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", "Task cancelled; remaining steps not executed.", ownerKey = session.ownerKey))
+                }
                 throw e
             } catch (e: Exception) {
                 autonomousCoordinator.cancel("Deterministic local goal failed")
@@ -932,83 +1038,74 @@ class AssistantEngine(private val context: Context) {
                     com.example.automation.event.AutomationEvent.ExecutionFinished(java.util.UUID.randomUUID(), false))
                 "Action failed: ${e.message ?: "execution exception"}"
             }
-            conversationManager.addMessage("MAX", reply)
-            AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", reply))
-            kotlinx.coroutines.withTimeoutOrNull(5000L) {
-                (context.applicationContext as? com.example.MyApplication)?.entitlementGate?.checkAndConsumeQuota()
+            if (com.example.memory.account.MemoryAccountScope.isCurrent(session)) {
+                conversationManager.addMessage("MAX", reply)
+                AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", reply, ownerKey = session.ownerKey))
             }
         }
     }
 
-    private fun sendTextMessageToModel(userText: String, promptText: String, recordUserMessage: Boolean = true) {
+    private fun sendTextMessageToModel(
+        userText: String,
+        promptText: String,
+        turnGen: Long,
+        session: com.example.memory.account.MemorySession
+    ) {
         val settings = com.example.data.preferences.SettingsManager(context)
         val keyPresent = settings.hasValidGeminiApiKey()
         android.util.Log.d("GeminiFlow", "[GeminiFlow] key_present=$keyPresent")
         if (!keyPresent) {
             android.util.Log.w("GeminiFlow", "[GeminiFlow] error=missing_api_key")
             android.util.Log.w("AssistantEngine", "[SECURITY_GATE] Gemini API Key is missing. Text message dropped.")
-            AssistantEventBus.emit(AssistantEvent.ErrorOccurred(ErrorType.PERMISSION, "Gemini API key required. Please configure in Settings."))
+            if (com.example.memory.account.MemoryAccountScope.isCurrent(session)) {
+                AssistantEventBus.emit(AssistantEvent.ErrorOccurred(ErrorType.PERMISSION, "Gemini API key required. Please configure in Settings.", ownerKey = session.ownerKey))
+            }
             return
         }
-        if (recordUserMessage) {
-            conversationManager.addMessage("You", userText)
-        }
         stateMachine.transitionTo(SessionState.WAITING_FOR_MODEL)
-        
-        // Bounded response timeout (15s) so state is never permanently stuck in THINKING
+
+        // Single authoritative response timeout (15s)
         responseTimeoutJob?.cancel()
         responseTimeoutJob = localExecutionScope.launch {
             delay(15000)
-            if (stateMachine.getState() == SessionState.WAITING_FOR_MODEL || stateMachine.getState() == SessionState.TOOL_EXECUTION) {
+            if (activeTurnGeneration.get() == turnGen &&
+                com.example.memory.account.MemoryAccountScope.isCurrent(session) &&
+                (stateMachine.getState() == SessionState.WAITING_FOR_MODEL || stateMachine.getState() == SessionState.TOOL_EXECUTION)
+            ) {
                 android.util.Log.w("GeminiFlow", "[GeminiFlow] error=response_timeout")
                 android.util.Log.d("GeminiFlow", "[GeminiFlow] thinking_cleared")
+                streamingResponseManager.discardInterruptedTurn()
                 val fallbackState = if (connectionManager.isConnected()) SessionState.CONNECTED else SessionState.IDLE
                 stateMachine.transitionTo(fallbackState)
-                AssistantEventBus.emit(AssistantEvent.ErrorOccurred(ErrorType.NETWORK, "Response timed out. Please try again."))
+                AssistantEventBus.emit(AssistantEvent.ErrorOccurred(ErrorType.NETWORK, "Response timed out. Please try again.", ownerKey = session.ownerKey))
             }
         }
 
         localExecutionScope.launch {
-            // Central Entitlement & Daily Quota Gate Check
-            val app = context.applicationContext as? com.example.MyApplication
-            val gate = app?.entitlementGate
-            val decision = gate?.checkAndConsumeQuota() ?: com.example.firebase.manager.GateDecision.AllowLifetime
+            if (!com.example.memory.account.MemoryAccountScope.isCurrent(session)) return@launch
+            val decision = consumeTurnQuotaOnce(turnGen)
             coroutineContext.ensureActive()
             if (!decision.isAllowed) {
-                val blockMessage = when (decision) {
-                    is com.example.firebase.manager.GateDecision.BlockDailyLimitReached -> {
-                        "Daily free limit reached (${decision.messageCountToday}/${decision.limit} messages). Upgrade to Premium to continue."
-                    }
-                    is com.example.firebase.manager.GateDecision.BlockTrialExpired -> {
-                        "Your 7-day free trial has ended. Activate MAX Premium to continue."
-                    }
-                    is com.example.firebase.manager.GateDecision.BlockLicenseRevoked -> {
-                        "Your MAX license has been revoked by the issuer."
-                    }
-                    is com.example.firebase.manager.GateDecision.BlockLicenseInactive -> {
-                        decision.reason
-                    }
-                    is com.example.firebase.manager.GateDecision.BlockNotAuthenticated -> {
-                        "Please sign in with your Google account to use MAX."
-                    }
-                    is com.example.firebase.manager.GateDecision.BlockError -> {
-                        decision.message
-                    }
-                    else -> "Message quota exceeded. Please activate MAX Premium."
+                val blockMessage = formatQuotaBlockMessage(decision)
+                android.util.Log.w("AssistantEngine", "[LICENSE_GATE] AI request BLOCKED")
+                if (com.example.memory.account.MemoryAccountScope.isCurrent(session)) {
+                    conversationManager.addMessage("MAX", blockMessage)
+                    AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", blockMessage, ownerKey = session.ownerKey))
+                    AssistantEventBus.emit(AssistantEvent.ErrorOccurred(ErrorType.PERMISSION, blockMessage, ownerKey = session.ownerKey))
                 }
-                android.util.Log.w("AssistantEngine", "[LICENSE_GATE] AI request BLOCKED: $blockMessage")
-                conversationManager.addMessage("MAX", blockMessage)
-                AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", blockMessage))
-                AssistantEventBus.emit(AssistantEvent.ErrorOccurred(ErrorType.PERMISSION, blockMessage))
                 val fallbackState = if (connectionManager.isConnected()) SessionState.CONNECTED else SessionState.IDLE
                 stateMachine.transitionTo(fallbackState)
                 responseTimeoutJob?.cancel()
                 return@launch
             }
 
-            val relevantMemories = try {
-                com.example.memory.data.MemoryRepository.getInstance(context).getRelevantMemories(userText)
-            } catch (e: Exception) {
+            val relevantMemories = if (promptText == userText && shouldRetrieveMemories(userText)) {
+                try {
+                    com.example.memory.data.MemoryRepository.getInstance(context).getRelevantMemories(userText, session)
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            } else {
                 emptyList()
             }
             val effectivePrompt = if (relevantMemories.isNotEmpty() && promptText == userText) {
@@ -1018,18 +1115,17 @@ class AssistantEngine(private val context: Context) {
                 promptText
             }
 
-            if (isVisionQuery(userText)) {
-                android.util.Log.d("AssistantEngine", "Vision query detected in text prompt: '$userText'. Capturing fresh screen...")
+            if (isVisionQuery(userText) && !com.example.voice.vision.LiveVision.phase.value.sharing) {
                 val jpeg = ScreenCaptureProvider.captureCompressedJpeg()
-                if (jpeg != null && jpeg.isNotEmpty()) {
+                if (jpeg != null && jpeg.isNotEmpty() && com.example.memory.account.MemoryAccountScope.isCurrent(session)) {
                     connectionManager.sendVideoFrame(jpeg)
-                    android.util.Log.d("AssistantEngine", "Fresh screen frame sent to Gemini Live for text prompt (${jpeg.size} bytes)")
-                } else {
-                    android.util.Log.w("AssistantEngine", "Fresh screen capture returned null for text prompt")
+                    android.util.Log.d("AssistantEngine", "Fresh screen frame sent for text prompt (${jpeg.size} bytes)")
                 }
             }
             coroutineContext.ensureActive()
-            connectionManager.sendText(effectivePrompt)
+            if (com.example.memory.account.MemoryAccountScope.isCurrent(session) && activeTurnGeneration.get() == turnGen) {
+                connectionManager.sendText(effectivePrompt)
+            }
         }
     }
 
@@ -1071,6 +1167,12 @@ class AssistantEngine(private val context: Context) {
     /** Account boundary: do not resume the previous user's Gemini context. */
     fun resetAccountContext() {
         localExecutionScope.coroutineContext.cancelChildren()
+        activeTurnGeneration.incrementAndGet()
+        locallyHandledTurnGeneration.set(-1L)
+        quotaConsumedTurnGeneration.set(-1L)
+        pendingToolClarification = null
+        synchronized(processedTurnKeys) { processedTurnKeys.clear() }
+        streamingResponseManager.discardInterruptedTurn()
         pause()
         conversationManager.clear()
         connectionManager.resetAccountContext()

@@ -37,6 +37,13 @@ object ScreenContextProvider {
         val normalizedFocus = focus.lowercase().trim().ifEmpty { "general" }
         Log.d(TAG, "Capturing screen context with focus: '$normalizedFocus'")
 
+        if (LiveVision.phase.value.sharing) {
+            // MediaProjection may cover just one app. Global accessibility nodes are outside that grant.
+            val frame = LiveVision.requestDetail()
+            return ScreenContextPayload(null, emptyList(), "", emptyList(), frame,
+                frame != null && LiveVision.phase.value == SharePhase.ACTIVE, false, normalizedFocus)
+        }
+
         // Wrap entire capture in a hard timeout to prevent indefinite blocking
         val result = withTimeoutOrNull(CAPTURE_TIMEOUT_MS) {
             captureScreenContextInternal(context, normalizedFocus)

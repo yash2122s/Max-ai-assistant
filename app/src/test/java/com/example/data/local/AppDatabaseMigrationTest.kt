@@ -204,4 +204,46 @@ class AppDatabaseMigrationTest {
         helper.close()
         target.delete()
     }
+
+    @Test
+    fun testMigration24To25PreservesAutoReplyRules() {
+        val target = context.getDatabasePath("migration_24_25_test.db")
+        target.parentFile?.mkdirs()
+        target.delete()
+        val config = androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+            .name(target.name)
+            .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(24) {
+                override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                    db.execSQL("""
+                        CREATE TABLE IF NOT EXISTS `auto_reply_rules` (
+                            `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                            `triggerKeyword` TEXT NOT NULL,
+                            `replyMessage` TEXT NOT NULL,
+                            `targetContact` TEXT,
+                            `enabled` INTEGER NOT NULL
+                        )
+                    """.trimIndent())
+                    db.execSQL("INSERT INTO auto_reply_rules (id, triggerKeyword, replyMessage, targetContact, enabled) VALUES (1, '*', 'Busy right now', '+919876543210', 1)")
+                }
+                override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+            })
+            .build()
+        val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(config)
+        val db = helper.writableDatabase
+
+        AppDatabase.MIGRATION_24_25.migrate(db)
+
+        db.query("SELECT id, triggerKeyword, replyMessage, targetContact, enabled, ownerKey, updatedAt FROM auto_reply_rules").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals(1, cursor.getInt(0))
+            assertEquals("*", cursor.getString(1))
+            assertEquals("Busy right now", cursor.getString(2))
+            assertEquals("+919876543210", cursor.getString(3))
+            assertEquals(1, cursor.getInt(4))
+            assertEquals("legacy", cursor.getString(5))
+            assertEquals(0L, cursor.getLong(6))
+        }
+        helper.close()
+        target.delete()
+    }
 }

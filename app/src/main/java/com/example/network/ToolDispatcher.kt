@@ -94,6 +94,7 @@ object ToolDispatcher {
         "inspect_screen",
         "spotify_smart_search",
         "instagram_bulk_unlike",
+        "configure_whatsapp_auto_reply",
         "task_completed"
     )
 
@@ -173,6 +174,7 @@ object ToolDispatcher {
         "inspect_screen" to "INSPECT_SCREEN",
         "spotify_smart_search" to "PLAY_SPOTIFY",
         "instagram_bulk_unlike" to "BULK_UNLIKE",
+        "configure_whatsapp_auto_reply" to "CONFIGURE_WHATSAPP_AUTO_REPLY",
         "set_volume" to "SET_VOLUME",
         "youtube_search" to "YOUTUBE_SEARCH"
     )

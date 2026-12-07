@@ -5,6 +5,7 @@ import com.example.data.local.AutoReplyRule
 data class NotificationsUiState(
     val isAutoReplyEnabled: Boolean = false,
     val isWhatsAppAutoReplyEnabled: Boolean = false,
+    val isAutoSendWithoutConfirmation: Boolean = false,
     val isAiFallbackEnabled: Boolean = true,
     val quickReplies: String = "Yes,No,Can't talk now,Call you later",
     val whatsappAutoReplyScope: String = "ALL", // "ALL" or "SELECTED"

@@ -53,8 +53,17 @@ class ChatViewModel : ViewModel() {
     private var jarvisRepository: JarvisRepository? = null
     private var chatHistoryJob: Job? = null
     private var eventObservationJob: Job? = null
+    private var playbackObservationJob: Job? = null
     private var captionClearJob: Job? = null
     private var thinkingTimeoutJob: Job? = null
+    private val handledEventIds = object : LinkedHashSet<String>() {
+        fun addBounded(id: String): Boolean {
+            if (contains(id)) return false
+            if (size >= 128) iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+            add(id)
+            return true
+        }
+    }
 
     private var engine: AssistantEngine? = null
     @Volatile private var accountSession: MemorySession = MemoryAccountScope.capture()
@@ -105,14 +114,16 @@ class ChatViewModel : ViewModel() {
         engine = AssistantLifecycleManager.getOrCreateEngine(appCtx)
         observeEngineEvents()
 
-        // Observe audio playback state safely via StateFlow
-        viewModelScope.launch {
-            com.example.utils.AudioPlaybackManager.isPlayingFlow.collect { playing ->
-                _uiState.update { state ->
-                    state.copy(
-                        isAiSpeaking = playing,
-                        isThinking = if (playing) false else state.isThinking
-                    )
+        // Observe audio playback state safely via StateFlow (guarded against repeated initialize calls)
+        if (playbackObservationJob?.isActive != true) {
+            playbackObservationJob = viewModelScope.launch {
+                com.example.utils.AudioPlaybackManager.isPlayingFlow.collect { playing ->
+                    _uiState.update { state ->
+                        state.copy(
+                            isAiSpeaking = playing,
+                            isThinking = if (playing) false else state.isThinking
+                        )
+                    }
                 }
             }
         }
@@ -142,7 +153,12 @@ class ChatViewModel : ViewModel() {
                 AssistantEventBus.events.collect { event ->
                     when (event) {
                         is AssistantEvent.TextTranscribed -> {
-                            persistChatMessage(event.role, event.text)
+                            if (event.ownerKey != accountSession.ownerKey || !MemoryAccountScope.isCurrent(accountSession)) return@collect
+                            val isNewEvent = synchronized(handledEventIds) { handledEventIds.addBounded(event.eventId) }
+                            if (!isNewEvent) return@collect
+                            if (event.persist) {
+                                persistChatMessage(event.role, event.text)
+                            }
                             val isUser = event.role.equals("You", ignoreCase = true) || event.role.equals("user", ignoreCase = true)
                             if (!isUser) {
                                 thinkingTimeoutJob?.cancel()
@@ -186,6 +202,7 @@ class ChatViewModel : ViewModel() {
                             // Handled via TextTranscribed / streaming
                         }
                         is AssistantEvent.TurnComplete -> {
+                            if (event.ownerKey != accountSession.ownerKey || !MemoryAccountScope.isCurrent(accountSession)) return@collect
                             thinkingTimeoutJob?.cancel()
                             _uiState.update { it.copy(isThinking = false) }
                         }
@@ -196,10 +213,12 @@ class ChatViewModel : ViewModel() {
                             _uiState.update { it.copy(connectionState = event.state) }
                         }
                         is AssistantEvent.ErrorOccurred -> {
+                            if (event.ownerKey != accountSession.ownerKey || !MemoryAccountScope.isCurrent(accountSession)) return@collect
                             thinkingTimeoutJob?.cancel()
                             _uiState.update { it.copy(error = event.message, isThinking = false) }
                         }
                         is AssistantEvent.NeedsUserInput -> {
+                            if (event.ownerKey != accountSession.ownerKey || !MemoryAccountScope.isCurrent(accountSession)) return@collect
                             persistChatMessage("Gemini", event.question)
                             _uiState.update { it.copy(isThinking = false, liveAiCaption = event.question) }
                         }
@@ -256,6 +275,8 @@ class ChatViewModel : ViewModel() {
     }
     
     fun sendTextMessage(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
         val session = MemoryAccountScope.capture()
         if (!MemoryAccountScope.isCurrent(session)) return
         val ctx = appContext
@@ -264,242 +285,67 @@ class ChatViewModel : ViewModel() {
             return
         }
 
-        persistChatMessage("You", text)
         onSpeechInterrupted()
         _uiState.update { it.copy(
-            messages = listOf(ChatMessage("You", text)) + it.messages,
             isThinking = true,
-            liveUserCaption = text,
-            liveAiCaption = ""
+            liveUserCaption = trimmed,
+            liveAiCaption = "",
+            error = null
         )}
 
-        // Safety timeout (8s): ensure isThinking is never stuck permanently on dropped turns or blocked tools
-        thinkingTimeoutJob?.cancel()
-        thinkingTimeoutJob = viewModelScope.launch {
-            kotlinx.coroutines.delay(8000)
-            if (!MemoryAccountScope.isCurrent(session)) return@launch
-            if (_uiState.value.isThinking) {
-                _uiState.update { it.copy(isThinking = false) }
-            }
+        // Canonical turn pipeline: delegate directly to AssistantEngine when available
+        // so user persistence, approvals, memory, quota, and response timeout happen in one place.
+        val currentEngine = engine
+        if (currentEngine != null) {
+            currentEngine.sendTextMessage(trimmed)
+            return
         }
 
-        // P1.4 — typed reply to a pending habit routine suggestion
+        // Isolated fallback if engine has not been initialized
+        persistChatMessage("You", trimmed)
+        _uiState.update { it.copy(messages = listOf(ChatMessage("You", trimmed)) + it.messages) }
+
         if (com.example.automation.habits.HabitSuggestionCoordinator.hasPending()) {
-            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                val intent = com.example.automation.approval.ApprovalCoordinator.parseReply(text)
-                when (intent) {
-                    com.example.automation.approval.ApprovalCoordinator.ReplyIntent.APPROVE -> {
-                        val ctx = com.example.automation.habits.HabitSuggestionCoordinator.context()
-                            ?: appContext
-                        if (ctx != null) {
-                            val result = try {
-                                com.example.automation.habits.HabitSuggestionCoordinator.approveAndRun(ctx)
-                            } catch (e: Exception) {
-                                "Could not create routine: ${e.message}"
+            val intent = com.example.automation.approval.ApprovalCoordinator.parseReply(trimmed)
+            if (intent != com.example.automation.approval.ApprovalCoordinator.ReplyIntent.OTHER) {
+                viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    when (intent) {
+                        com.example.automation.approval.ApprovalCoordinator.ReplyIntent.APPROVE -> {
+                            val actCtx = com.example.automation.habits.HabitSuggestionCoordinator.context() ?: appContext
+                            if (actCtx != null) {
+                                val result = try {
+                                    com.example.automation.habits.HabitSuggestionCoordinator.approveAndRun(actCtx)
+                                } catch (e: Exception) {
+                                    "Could not create routine: ${e.message}"
+                                }
+                                _uiState.update { it.copy(isThinking = false) }
+                                AssistantEventBus.emit(AssistantEvent.TextTranscribed("MAX", result, ownerKey = session.ownerKey))
                             }
-                            _uiState.update { it.copy(isThinking = false) }
-                            com.example.voice.assistant.AssistantEventBus.emit(
-                                com.example.voice.assistant.AssistantEvent.TextTranscribed("MAX", result)
-                            )
                         }
+                        com.example.automation.approval.ApprovalCoordinator.ReplyIntent.DENY ->
+                            com.example.automation.habits.HabitSuggestionCoordinator.cancel()
+                        else -> Unit
                     }
-                    com.example.automation.approval.ApprovalCoordinator.ReplyIntent.DENY ->
-                        com.example.automation.habits.HabitSuggestionCoordinator.cancel()
-                    com.example.automation.approval.ApprovalCoordinator.ReplyIntent.OTHER -> Unit
-                }
-                if (intent != com.example.automation.approval.ApprovalCoordinator.ReplyIntent.OTHER) {
                     _uiState.update { it.copy(isThinking = false) }
                 }
+                return
             }
-            return
         }
 
-        // P1.2 — typed reply to a pending approval (Allow / Cancel)
         if (com.example.automation.approval.ApprovalCoordinator.hasPending()) {
-            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                val actCtx = com.example.automation.approval.ApprovalCoordinator.context()
-                    ?: appContext
-                if (actCtx != null) {
-                    com.example.automation.approval.ApprovalCoordinator.handleReply(text, actCtx)
+            val intent = com.example.automation.approval.ApprovalCoordinator.parseReply(trimmed)
+            if (intent != com.example.automation.approval.ApprovalCoordinator.ReplyIntent.OTHER) {
+                viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val actCtx = com.example.automation.approval.ApprovalCoordinator.context() ?: appContext
+                    if (actCtx != null) {
+                        com.example.automation.approval.ApprovalCoordinator.handleReply(trimmed, actCtx)
+                    }
+                    _uiState.update { it.copy(isThinking = false) }
                 }
-                _uiState.update { it.copy(isThinking = false) }
-            }
-            return
-        }
-
-        // P1-4: Typed selection for multi-contact disambiguation
-        if (com.example.automation.engine.PendingCallManager.state is com.example.automation.engine.CallState.AwaitingContactSelection) {
-            val replyIntent = com.example.automation.approval.ApprovalCoordinator.parseReply(text)
-            if (replyIntent == com.example.automation.approval.ApprovalCoordinator.ReplyIntent.DENY) {
-                com.example.automation.engine.PendingCallManager.cancel()
-                val reply = "Call cancelled."
-                persistChatMessage("Gemini", reply)
-                thinkingTimeoutJob?.cancel()
-                _uiState.update { state ->
-                    state.copy(
-                        messages = listOf(ChatMessage("MAX", reply)) + state.messages,
-                        isThinking = false,
-                        liveAiCaption = reply
-                    )
-                }
-                scheduleCaptionClear()
-                return
-            }
-
-            val selectedCandidate = com.example.automation.engine.PendingCallManager.resolveAndSelectCandidate(text)
-            if (selectedCandidate != null) {
-                val confirmPrompt = "Do you want to call ${selectedCandidate.contactMatch.displayName} (${selectedCandidate.phoneNumber.normalizedNumber})? Please say yes to confirm or cancel."
-                persistChatMessage("Gemini", confirmPrompt)
-                thinkingTimeoutJob?.cancel()
-                _uiState.update { state ->
-                    state.copy(
-                        messages = listOf(ChatMessage("MAX", confirmPrompt)) + state.messages,
-                        isThinking = false,
-                        liveAiCaption = confirmPrompt
-                    )
-                }
-                scheduleCaptionClear()
-                return
-            } else {
-                val clarification = "Please choose which number or contact to call (e.g., 1, 2, Mobile, or Work)."
-                persistChatMessage("Gemini", clarification)
-                thinkingTimeoutJob?.cancel()
-                _uiState.update { state ->
-                    state.copy(
-                        messages = listOf(ChatMessage("MAX", clarification)) + state.messages,
-                        isThinking = false,
-                        liveAiCaption = clarification
-                    )
-                }
-                scheduleCaptionClear()
                 return
             }
         }
-
-        // Typed reply to a pending phone call confirmation
-        if (com.example.automation.engine.PendingCallManager.hasPendingConfirmation()) {
-            val replyIntent = com.example.automation.approval.ApprovalCoordinator.parseReply(text)
-            if (replyIntent == com.example.automation.approval.ApprovalCoordinator.ReplyIntent.APPROVE) {
-                val pending = com.example.automation.engine.PendingCallManager.getPendingConfirmation()
-                if (pending != null) {
-                    com.example.automation.engine.PendingCallManager.confirmPendingCall(pending.contactId, pending.phoneId)
-                    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                        val actCtx = com.example.automation.approval.ApprovalCoordinator.context() ?: appContext ?: ctx
-                        val callArgs = org.json.JSONObject().apply {
-                            put("action", "CALL_PHONE")
-                            put("contactId", pending.contactId)
-                            put("phoneId", pending.phoneId)
-                            put("contact", pending.displayName)
-                            put("phoneNumber", pending.phoneNumber)
-                            put("confirmed", true)
-                            put("user_confirmed", true)
-                            put("last_input_transcription", text)
-                        }
-                        val resultJsonStr = if (actCtx != null) {
-                            com.example.automation.engine.ActionDispatcher.dispatchWithResult(actCtx, callArgs)
-                        } else "{}"
-                        val resultObj = runCatching { org.json.JSONObject(resultJsonStr) }.getOrNull()
-                        val isSuccess = resultObj?.optBoolean("success", false) == true
-                        val reply = if (isSuccess) {
-                            "Calling ${pending.displayName}..."
-                        } else {
-                            resultObj?.optString("message") ?: "Failed to place call."
-                        }
-                        persistChatMessage("Gemini", reply)
-                        thinkingTimeoutJob?.cancel()
-                        _uiState.update { state ->
-                            state.copy(
-                                messages = listOf(ChatMessage("MAX", reply)) + state.messages,
-                                isThinking = false,
-                                liveAiCaption = reply
-                            )
-                        }
-                        scheduleCaptionClear()
-                    }
-                    return
-                }
-            } else if (replyIntent == com.example.automation.approval.ApprovalCoordinator.ReplyIntent.DENY) {
-                com.example.automation.engine.PendingCallManager.cancel()
-                val reply = "Call cancelled."
-                persistChatMessage("Gemini", reply)
-                thinkingTimeoutJob?.cancel()
-                _uiState.update { state ->
-                    state.copy(
-                        messages = listOf(ChatMessage("MAX", reply)) + state.messages,
-                        isThinking = false,
-                        liveAiCaption = reply
-                    )
-                }
-                scheduleCaptionClear()
-                return
-            }
-        }
-
-        if (ctx != null) {
-            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                if (!MemoryAccountScope.isCurrent(session)) return@launch
-                val offlineResult = com.example.automation.engine.OfflineCommandEngine.executeIfMatched(ctx, text)
-                if (!MemoryAccountScope.isCurrent(session)) return@launch
-                if (offlineResult != null) {
-                    val rawMsg = offlineResult.message ?: if (offlineResult.success) "Action executed." else "Action failed."
-                    val replyText = if (offlineResult.success || offlineResult.status == com.example.automation.tools.ToolResultStatus.NEEDS_INPUT) rawMsg else "Failed: $rawMsg"
-                    persistChatMessage("Gemini", replyText)
-                    thinkingTimeoutJob?.cancel()
-                    _uiState.update { state ->
-                        state.copy(
-                            messages = listOf(ChatMessage("MAX (Offline)", replyText)) + state.messages,
-                            isThinking = false
-                        )
-                    }
-                    return@launch
-                }
-
-                // Check memory save directly
-                val saveResult = com.example.memory.retrieval.MemoryFactResolver.extractAndSaveMemoryFact(ctx, text)
-                if (!MemoryAccountScope.isCurrent(session)) return@launch
-                if (saveResult != null) {
-                    val app = ctx as? com.example.MyApplication
-                    app?.entitlementGate?.checkAndConsumeQuota()
-                    persistChatMessage("Gemini", saveResult)
-                    thinkingTimeoutJob?.cancel()
-                    _uiState.update { state ->
-                        state.copy(
-                            messages = listOf(ChatMessage("Gemini", saveResult)) + state.messages,
-                            isThinking = false,
-                            liveAiCaption = saveResult
-                        )
-                    }
-                    scheduleCaptionClear()
-                    return@launch
-                }
-
-                // Check memory retrieval directly
-                if (com.example.memory.retrieval.MemoryFactResolver.isMemoryQuery(text)) {
-                    val factResult = com.example.memory.retrieval.MemoryFactResolver.resolve(ctx, text)
-                    if (!MemoryAccountScope.isCurrent(session)) return@launch
-                    if (factResult != null && factResult.found) {
-                        val app = ctx as? com.example.MyApplication
-                        app?.entitlementGate?.checkAndConsumeQuota()
-                        persistChatMessage("Gemini", factResult.responseText)
-                        thinkingTimeoutJob?.cancel()
-                        _uiState.update { state ->
-                            state.copy(
-                                messages = listOf(ChatMessage("Gemini", factResult.responseText)) + state.messages,
-                                isThinking = false,
-                                liveAiCaption = factResult.responseText
-                            )
-                        }
-                        scheduleCaptionClear()
-                        return@launch
-                    }
-                }
-
-                // If not handled offline, delegate prompt to canonical AssistantEngine
-                if (MemoryAccountScope.isCurrent(session)) engine?.sendTextMessage(text)
-            }
-        } else {
-            engine?.sendTextMessage(text)
-        }
+        _uiState.update { it.copy(isThinking = false) }
     }
 
     fun toggleRecording() {
@@ -532,6 +378,7 @@ class ChatViewModel : ViewModel() {
         super.onCleared()
         engine?.stopListening()
         eventObservationJob?.cancel()
+        playbackObservationJob?.cancel()
         chatHistoryJob?.cancel()
         captionClearJob?.cancel()
         thinkingTimeoutJob?.cancel()

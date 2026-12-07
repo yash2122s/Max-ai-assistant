@@ -17,16 +17,15 @@ object AudioPlaybackManager {
     val isPlayingFlow: kotlinx.coroutines.flow.StateFlow<Boolean> = _isPlayingFlow.asStateFlow()
     var onPlaybackStateChanged: ((Boolean) -> Unit)? = null
 
-    private val audioQueue = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
-    @Volatile
-    private var isWorkerRunning = false
+    private data class Chunk(val generation: Long, val bytes: ByteArray)
+    private var generation = 0L
+    private val audioQueue = java.util.concurrent.LinkedBlockingQueue<Chunk>(64)
     private var workerThread: Thread? = null
     private val lock = Any()
 
     private fun ensureWorkerRunning() {
         synchronized(lock) {
             if (workerThread == null || !workerThread!!.isAlive) {
-                isWorkerRunning = true
                 workerThread = Thread({
                     runPlaybackLoop()
                 }, "MAX-AudioPlaybackWorker").apply {
@@ -40,34 +39,43 @@ object AudioPlaybackManager {
 
     private fun runPlaybackLoop() {
         Log.d(TAG, "AudioPlaybackWorker started")
-        while (isWorkerRunning) {
+        while (true) {
             try {
-                val chunk = audioQueue.poll(400, java.util.concurrent.TimeUnit.MILLISECONDS)
-                if (chunk != null && chunk.isNotEmpty()) {
-                    ensureAudioTrackInitialized()
-
-                    if (globalAudioTrack?.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                        globalAudioTrack?.play()
+                val chunk = audioQueue.poll(if (_isPlayingFlow.value) 400L else 5000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                if (chunk == null) {
+                    val wasPlaying = _isPlayingFlow.value
+                    synchronized(lock) {
+                        if (audioQueue.isEmpty()) {
+                            _isPlayingFlow.value = false
+                            if (!wasPlaying) {
+                                globalAudioTrack?.release()
+                                globalAudioTrack = null
+                                workerThread = null
+                                return
+                            }
+                        }
                     }
-
-                    if (!_isPlayingFlow.value) {
-                        _isPlayingFlow.value = true
-                        onPlaybackStateChanged?.invoke(true)
-                        android.util.Log.d("VoiceLatency", "[VoiceLatency] playback_start ts=${System.currentTimeMillis()}")
+                    if (wasPlaying && !_isPlayingFlow.value) onPlaybackStateChanged?.invoke(false)
+                    continue
+                }
+                var offset = 0
+                while (offset < chunk.bytes.size) {
+                    var started = false
+                    val count = synchronized(lock) {
+                        if (chunk.generation != generation) return@synchronized 0
+                        ensureAudioTrackInitialized()
+                        val track = globalAudioTrack ?: return@synchronized 0
+                        if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
+                        if (!_isPlayingFlow.value) {
+                            _isPlayingFlow.value = true
+                            started = true
+                        }
+                        // At most 20 ms of PCM per write so a barge-in can acquire the lock promptly.
+                        track.write(chunk.bytes, offset, minOf(960, chunk.bytes.size - offset), AudioTrack.WRITE_BLOCKING)
                     }
-
-                    val written = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                        globalAudioTrack?.write(chunk, 0, chunk.size, AudioTrack.WRITE_BLOCKING) ?: -1
-                    } else {
-                        globalAudioTrack?.write(chunk, 0, chunk.size) ?: -1
-                    }
-                } else {
-                    // Queue idle for 400ms => current speech turn playback finished
-                    if (_isPlayingFlow.value && audioQueue.isEmpty()) {
-                        _isPlayingFlow.value = false
-                        onPlaybackStateChanged?.invoke(false)
-                        Log.d(TAG, "Audio playback finished, idle state restored")
-                    }
+                    if (started) onPlaybackStateChanged?.invoke(true)
+                    if (count <= 0) break
+                    offset += count
                 }
             } catch (e: InterruptedException) {
                 // Thread interrupted on stopAndFlush
@@ -131,8 +139,14 @@ object AudioPlaybackManager {
             }
 
             // Immediately enqueue PCM chunk for non-blocking asynchronous playback
-            audioQueue.offer(audioData)
-            ensureWorkerRunning()
+            synchronized(lock) {
+                val chunk = Chunk(generation, audioData)
+                if (!audioQueue.offer(chunk)) {
+                    audioQueue.poll()
+                    audioQueue.offer(chunk)
+                }
+                ensureWorkerRunning()
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error queuing audio chunk", e)
         }
@@ -140,11 +154,10 @@ object AudioPlaybackManager {
 
     fun stopAndFlush() {
         try {
-            audioQueue.clear()
-            _isPlayingFlow.value = false
-            onPlaybackStateChanged?.invoke(false)
-
             synchronized(lock) {
+                generation++
+                audioQueue.clear()
+                _isPlayingFlow.value = false
                 globalAudioTrack?.apply {
                     if (state == AudioTrack.STATE_INITIALIZED) {
                         try {
@@ -156,6 +169,7 @@ object AudioPlaybackManager {
                     }
                 }
             }
+            onPlaybackStateChanged?.invoke(false)
             Log.d(TAG, "AudioPlaybackManager queue cleared and AudioTrack flushed")
         } catch (e: Exception) {
             Log.e(TAG, "Error stopping audio playback", e)

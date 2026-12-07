@@ -40,8 +40,8 @@ import com.example.memory.sync.MemoryConflictConverters
         FirebaseLicenseCacheEntity::class, AgentTaskRecord::class, AgentTaskStepRecord::class,
         AgentApprovalRecord::class, AgentTaskEventRecord::class, MemorySyncOperation::class, MemoryConflict::class
     ], 
-     version = 24, 
-    exportSchema = false
+     version = 25, 
+    exportSchema = true
 )
 @TypeConverters(SchedulerTypeConverters::class, MemoryTypeConverters::class, MemorySyncOperationConverters::class, MemoryConflictConverters::class)
 abstract class AppDatabase : RoomDatabase() {
@@ -386,6 +386,27 @@ abstract class AppDatabase : RoomDatabase() {
             db.execSQL("CREATE INDEX IF NOT EXISTS index_permanent_memory_ownerKey_importChecksum ON permanent_memory(ownerKey,importChecksum)")
             db.execSQL("CREATE INDEX IF NOT EXISTS index_permanent_memory_ownerKey_sourceRecordId ON permanent_memory(ownerKey,sourceRecordId)")
         } }
+        val MIGRATION_24_25 = object : Migration(24, 25) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                fun addColumnIfMissing(table: String, column: String, definition: String) {
+                    val cursor = db.query("PRAGMA table_info(`$table`)")
+                    var exists = false
+                    while (cursor.moveToNext()) {
+                        if (cursor.getString(1).equals(column, ignoreCase = true)) {
+                            exists = true
+                            break
+                        }
+                    }
+                    cursor.close()
+                    if (!exists) {
+                        db.execSQL("ALTER TABLE `$table` ADD COLUMN `$column` $definition")
+                    }
+                }
+                addColumnIfMissing("auto_reply_rules", "ownerKey", "TEXT NOT NULL DEFAULT 'legacy'")
+                addColumnIfMissing("auto_reply_rules", "updatedAt", "INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_auto_reply_rules_ownerKey` ON `auto_reply_rules` (`ownerKey`)")
+            }
+        }
 
         @Volatile
         private var INSTANCE: AppDatabase? = null
@@ -400,7 +421,7 @@ abstract class AppDatabase : RoomDatabase() {
                 .addMigrations(
                     MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, 
                     MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, 
-                     MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24
+                     MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25
                 )
                 .build()
                 INSTANCE = instance

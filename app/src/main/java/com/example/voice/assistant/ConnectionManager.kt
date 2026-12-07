@@ -1,5 +1,7 @@
 package com.example.voice.assistant
 
+import com.example.voice.vision.LiveVision
+import com.example.voice.vision.LiveMetrics
 import android.content.Context
 import android.util.Log
 import com.example.BuildConfig
@@ -24,12 +26,13 @@ class ConnectionManager(
     private val onExecuteAutomation: suspend (String) -> String,
     private val onUserTranscription: ((String) -> Unit)? = null,
     private val onInterimTranscription: ((String) -> Unit)? = null,
+    private val onInterrupted: (() -> Unit)? = null,
     private val onTurnComplete: (() -> Unit)? = null,
     private val onThoughtSummaryDelta: ((String, String) -> Unit)? = null,
     private val onInteractionStatusChanged: ((String) -> Unit)? = null,
     private val emotionEngine: com.example.emotion.engine.EmotionEngine? = null
 ) {
-    private var webSocketClient: GeminiWebSocketClient? = null
+    @Volatile private var webSocketClient: GeminiWebSocketClient? = null
     private val liveSessionState = com.example.network.LiveSessionState()
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var reconnectJob: Job? = null
@@ -40,7 +43,7 @@ class ConnectionManager(
     private var memoryJob: Job? = null
     private var accountGeneration = 0L
 
-    var connectionState: ConnectionState = ConnectionState.DISCONNECTED
+    @Volatile var connectionState: ConnectionState = ConnectionState.DISCONNECTED
         private set
 
     private var reconnectInProgress = false
@@ -179,8 +182,8 @@ class ConnectionManager(
         val savedLanguage = settings.languagePreference
         configuredLanguage = savedLanguage
         val routingPreference = com.example.network.model.GeminiModelMode.fromString(settings.modelRoutingMode)
-        val resolvedModel = forcedModel ?: modelRouter.resolveModel(routingPreference, "", null)
-        val nextMode = if (routingPreference == com.example.network.model.GeminiModelMode.DEEP) routingPreference else com.example.network.model.GeminiModelMode.FAST
+        val resolvedModel = forcedModel ?: com.example.network.model.GeminiLiveModels.FAST
+        val nextMode = com.example.network.model.GeminiModelMode.FAST
         val level = settings.liveThinkingLevel
         if (currentModelMode != nextMode || configuredVoice != savedVoice ||
             (nextMode == com.example.network.model.GeminiModelMode.DEEP && configuredThinkingLevel != level)) {
@@ -218,7 +221,7 @@ class ConnectionManager(
                     voiceName = savedVoice,
                     responseLanguage = savedLanguage,
                     preferredModel = resolvedModel,
-                    deepSession = nextMode == com.example.network.model.GeminiModelMode.DEEP,
+                    enableCameraProactivity = cameraProactivity,
                     thinkingLevel = level,
                     sessionState = liveSessionState,
                     memoriesMarkdown = markdown,
@@ -260,25 +263,11 @@ class ConnectionManager(
                     onUserTranscription = { transcription ->
                         synchronized(this@ConnectionManager) {
                             if (currentGen == connectionGeneration) {
-                                // Dynamic task classification and explicit override check
-                                val explicitOverride = modelRouter.detectExplicitModeOverride(transcription)
-                                if (explicitOverride != null) {
-                                    val targetModelName = modelRouter.modelFor(explicitOverride)
-                                    if (explicitOverride != currentModelMode || targetModelName != resolvedModel) {
-                                        Log.i("ConnectionManager", "Voice command triggered mode transition: $explicitOverride ($targetModelName)")
-                                        val handoffCtx = com.example.network.model.ModelHandoffContext(
-                                            currentObjective = transcription,
-                                            conversationSummary = "User requested mode change to $explicitOverride."
-                                        )
-                                        scope.launch {
-                                            switchModeAndReconnect(explicitOverride, handoffCtx)
-                                        }
-                                    }
-                                }
                                 onUserTranscription?.invoke(transcription)
                             }
                         }
                     },
+                    onInterrupted = { if (currentGen == connectionGeneration) onInterrupted?.invoke() },
                     onTurnComplete = {
                         synchronized(this@ConnectionManager) {
                             if (currentGen == connectionGeneration) {
@@ -319,7 +308,6 @@ class ConnectionManager(
     private fun destroyOldConnection() {
         // Invalidate callbacks before closing; close callbacks can be synchronous.
         connectionGeneration++
-        stopScreenSharing()
         webSocketClient?.disconnect()
         webSocketClient = null
     }
@@ -328,9 +316,11 @@ class ConnectionManager(
     private fun handleConnectionStateChange(state: ConnectionState) {
         if (this.connectionState == state) return
         this.connectionState = state
+        LiveVision.network(state == ConnectionState.CONNECTED)
         onConnectionStateChanged(state)
 
         if (state == ConnectionState.CONNECTED) {
+            configuredModel = activeModel ?: configuredModel
             reconnectDelayMs = 1000L
             reconnectInProgress = false
             cancelReconnectJob()
@@ -365,7 +355,8 @@ class ConnectionManager(
                 reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(MAX_RECONNECT_DELAY_MS)
                 // Unlock the guard right before connection creation
                 reconnectInProgress = false
-                createNewConnection()
+                LiveMetrics.reconnects.incrementAndGet()
+                createNewConnection(isNew = false, forcedModel = configuredModel)
             }
         }
     }
@@ -419,43 +410,25 @@ class ConnectionManager(
         webSocketClient?.sendInterruptionSignalToServer()
     }
 
-    private var screenShareJob: Job? = null
-    private val _sharingScreen = kotlinx.coroutines.flow.MutableStateFlow(false)
-    val sharingScreen: kotlinx.coroutines.flow.StateFlow<Boolean> get() = _sharingScreen
+    @Volatile private var cameraProactivity = false
+    val activeModel get() = webSocketClient?.connectedModelName
 
-    @Synchronized
-    fun startScreenSharing(): Boolean {
-        val client = webSocketClient ?: return false
-        if (!supportsProactiveVideo() || screenShareJob?.isActive == true) return false
-        val lock = context.getSystemService(android.app.KeyguardManager::class.java) ?: return false
-        val power = context.getSystemService(android.os.PowerManager::class.java) ?: return false
-        _sharingScreen.value = true
-        screenShareJob = scope.launch {
-            try {
-                withTimeoutOrNull(60_000L) {
-                    while (isActive && power.isInteractive && !lock.isKeyguardLocked &&
-                        client.connectedModelName == com.example.network.model.GeminiLiveModels.FAST) {
-                        val frame = com.example.voice.vision.ScreenCaptureProvider.captureCompressedJpeg(allowShellFallback = false) ?: break
-                        ensureActive()
-                        if (power.isInteractive && !lock.isKeyguardLocked) client.sendVideoFrame(frame)
-                        delay(1000)
-                    }
-                }
-            } finally {
-                synchronized(this@ConnectionManager) {
-                    if (screenShareJob === coroutineContext[Job]) _sharingScreen.value = false
-                }
-            }
-        }
-        return true
+    @Synchronized fun cameraMode(enabled: Boolean) {
+        if (cameraProactivity == enabled || isExplicitlyDisconnected) return
+        cameraProactivity = enabled
+        liveSessionState.invalidateResumption()
+        createNewConnection(isNew = false)
     }
 
-    @Synchronized
-    fun stopScreenSharing() {
-        screenShareJob?.cancel()
-        screenShareJob = null
-        _sharingScreen.value = false
-    }
+    @Synchronized fun sendProjectionFrame(id: Long, jpeg: ByteArray): Boolean =
+        LiveVision.publish(id, jpeg) { webSocketClient?.sendVideoFrame(jpeg) == true }
+
+    @Synchronized fun requestScreenObservation(id: Long): Boolean =
+        LiveVision.owns(id) && webSocketClient?.requestObservation() == true
+
+    fun noteVoiceActivity() { webSocketClient?.noteVoiceActivity() }
+
+    fun currentTurnIdentity(): String = webSocketClient?.currentTurnIdentity() ?: "${liveSessionState.resumptionVersion()}:0"
 
     fun supportsProactiveVideo() = webSocketClient?.connectedModelName == com.example.network.model.GeminiLiveModels.FAST
 
@@ -463,10 +436,6 @@ class ConnectionManager(
         webSocketClient?.sendVideoFrame(jpegBytes)
     }
 
-    @Synchronized
-    fun sendInitialTrigger() {
-        webSocketClient?.sendInitialTrigger()
-    }
 
     @Synchronized
     fun sendToolResponse(id: String, name: String, responseJsonStr: String, scheduling: String? = null) {
@@ -476,6 +445,8 @@ class ConnectionManager(
     @Synchronized
     fun disconnect() {
         isExplicitlyDisconnected = true
+        LiveVision.stop(context)
+        cameraProactivity = false
         cancelReconnectJob()
         reconnectInProgress = false
         destroyOldConnection()

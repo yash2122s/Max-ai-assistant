@@ -395,7 +395,7 @@ class SettingsManager(private val context: Context) {
 
     /** Model routing mode: AUTO, FAST, DEEP. Default: AUTO */
     var modelRoutingMode: String
-        get() = prefs.getString("model_routing_mode", "AUTO") ?: "AUTO"
+        get() = prefs.getString("model_routing_mode", "FAST") ?: "FAST"
         set(value) = prefs.edit().putString("model_routing_mode", value).apply()
 
     var liveThinkingLevel: com.example.network.model.LiveThinkingLevel

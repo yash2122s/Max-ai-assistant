@@ -5,6 +5,19 @@ class LiveSessionState {
     private var model: String? = null
     private var handle: String? = null
     private var resumptionVersion = 0L
+    private val history = ArrayDeque<String>()
+    private var turnSequence = 0L
+
+    @Synchronized fun nextTurn(): Long = ++turnSequence
+
+    @Synchronized fun remember(role: String, content: String) {
+        if (content.isBlank()) return
+        if (history.size == 16) history.removeFirst()
+        history.addLast(role + " " + content.take(450).replace('\n', ' '))
+    }
+
+    @Synchronized fun historyForFreshConnection(): String = history.joinToString("\n")
+
     private val calls = linkedMapOf<String, String>()
     private val results = mutableMapOf<String, String>()
 
@@ -55,6 +68,7 @@ class LiveSessionState {
         resumptionVersion++
         model = null
         handle = null
+        history.clear()
         calls.clear()
         results.clear()
     }

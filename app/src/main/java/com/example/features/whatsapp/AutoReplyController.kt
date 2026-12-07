@@ -150,7 +150,8 @@ object AutoReplyController {
 
             if (settings.whatsappAutoReplyScope == "SELECTED") {
                 val selectedContacts = settings.whatsappSelectedContacts
-                val isAllowed = ContactResolver.isSenderInSelectedContacts(sender, selectedContacts)
+                val isAllowed = ContactResolver.isSenderInSelectedContacts(sender, selectedContacts) ||
+                    matchesDeviceContactNumber(context, sender, selectedContacts)
                 if (!isAllowed) {
                     Log.d(TAG, "WhatsApp auto-reply suppressed: Sender '$sender' is not in selected contacts whitelist (${selectedContacts.size} selected).")
                     return
@@ -186,7 +187,7 @@ object AutoReplyController {
             return
         }
 
-        Log.d(TAG, "NOTIFICATION_RECEIVED: From '$sender' (pkg=${sbn.packageName}): '$message'")
+        Log.d(TAG, "NOTIFICATION_RECEIVED: pkg=${sbn.packageName} msgLen=${message.length}")
 
         try {
             if (ServiceLocator.repository == null) {
@@ -195,8 +196,14 @@ object AutoReplyController {
             val repository = ServiceLocator.repository!!
             val rules = repository.getAllRules()
 
-            val rule = rules.firstOrNull { it.enabled && !it.targetContact.isNullOrBlank() && it.targetContact.equals(sender, true) && MatchEngine.matches(message, it.triggerKeyword) } 
-                ?: rules.firstOrNull { it.enabled && it.targetContact.isNullOrBlank() && MatchEngine.matches(message, it.triggerKeyword) }
+            val rule = rules.firstOrNull {
+                it.enabled && !it.targetContact.isNullOrBlank() &&
+                    (ContactResolver.matchesSelectedContact(sender, it.targetContact) ||
+                        matchesDeviceContactNumber(context, sender, setOf(it.targetContact))) &&
+                    matchesRuleKeyword(message, it.triggerKeyword)
+            } ?: rules.firstOrNull {
+                it.enabled && it.targetContact.isNullOrBlank() && matchesRuleKeyword(message, it.triggerKeyword)
+            }
 
             val proposedReply = when {
                 rule != null -> rule.replyMessage
@@ -241,9 +248,9 @@ object AutoReplyController {
                 val sent = RemoteInputSender.sendReply(context, sbn, proposedReply)
                 if (sent) {
                     lastReplyTimePerSender[normalize(sender)] = System.currentTimeMillis()
-                    Log.d(TAG, "AUTO_SENT: To='$sender', Reply='$proposedReply'")
+                    Log.d(TAG, "AUTO_SENT: replyLen=${proposedReply.length}")
                 } else {
-                    Log.w(TAG, "AUTO_SEND_FAILED: To='$sender', Reply='$proposedReply'")
+                    Log.w(TAG, "AUTO_SEND_FAILED: replyLen=${proposedReply.length}")
                 }
                 activeMessageKeys.remove(msgKey)
                 return
@@ -378,6 +385,28 @@ object AutoReplyController {
                 Log.d(TAG, "Ambiguous voice input '$text' for pending reply ${latest.confirmationId}. NO SEND. Requesting explicit confirmation.")
                 "Pending reply to ${latest.sender} ('${latest.proposedReply}') requires explicit confirmation. Please say 'Yes' to send or 'No' to cancel."
             }
+        }
+    }
+
+    private fun matchesRuleKeyword(message: String, keyword: String): Boolean {
+        val trimmed = keyword.trim()
+        return trimmed.isBlank() || trimmed == "*" || MatchEngine.matches(message, trimmed)
+    }
+
+    private fun matchesDeviceContactNumber(
+        context: Context,
+        sender: String,
+        selectedContacts: Set<String>
+    ): Boolean {
+        if (sender.isBlank() || selectedContacts.isEmpty()) return false
+        return try {
+            val deviceContacts = ContactResolver.getDeviceContacts(context)
+            deviceContacts.any { c ->
+                ContactResolver.matchesSelectedContact(sender, c.name) &&
+                    ContactResolver.isSenderInSelectedContacts(c.phoneNumber, selectedContacts)
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 }
