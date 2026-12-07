@@ -82,6 +82,7 @@ object GuestConversationCoordinator {
         manualPauseUntilMs.clear()
         lastRateLimitNoticeMs.clear()
         lastFailureNoticeMs.clear()
+        WhatsAppGuestAiClient.clearModelCacheForTesting()
         aiClientFactory = { ctx -> WhatsAppGuestAiClient(ctx) }
     }
 
@@ -104,15 +105,24 @@ object GuestConversationCoordinator {
         sbn: StatusBarNotification
     ) {
         val settings = SettingsManager.getInstance(context)
-        if (!settings.isMaxEnabled || !settings.isAutoReplyEnabled || !settings.isWhatsAppAutoReplyEnabled) {
+        if (!settings.isWhatsAppAutoReplyEnabled) {
+            return
+        }
+        val ownerKey = MemoryAccountScope.capture().ownerKey
+        val mode = WhatsAppConversationMode.fromString(settings.whatsappConversationMode)
+        if (!settings.isMaxEnabled || !settings.isAutoReplyEnabled) {
+            if (mode != WhatsAppConversationMode.FIXED) {
+                val reason = if (!settings.isMaxEnabled) "MAX global switch is OFF" else "Global Notification Auto-Reply is OFF"
+                recordSkipDiagnosticRateLimited(
+                    context, ownerKey, parsed.conversationId, parsed.packageName, parsed.conversationTitle,
+                    mode.name, "SKIPPED_DISABLED", reason
+                )
+            }
             return
         }
         if (parsed.isGroup && settings.whatsappExcludeGroups) {
             return
         }
-
-        val ownerKey = MemoryAccountScope.capture().ownerKey
-        val mode = WhatsAppConversationMode.fromString(settings.whatsappConversationMode)
 
         // Separate outgoing self-messages (MAX vs manual owner) from incoming guest messages
         val freshIncoming = mutableListOf<ParsedWhatsAppMessage>()
@@ -148,7 +158,12 @@ object GuestConversationCoordinator {
         }
 
         val senderDisplay = freshIncoming.last().sender.ifBlank { parsed.conversationTitle }
-        if (!isSenderEligible(context, settings, mode, senderDisplay)) {
+        val eligibilityRejection = checkSenderEligibilityRejection(context, settings, mode, senderDisplay)
+        if (eligibilityRejection != null) {
+            recordSkipDiagnosticRateLimited(
+                context, ownerKey, parsed.conversationId, parsed.packageName, senderDisplay,
+                mode.name, "SKIPPED_ELIGIBILITY", eligibilityRejection
+            )
             return
         }
 
@@ -397,34 +412,76 @@ object GuestConversationCoordinator {
         settings: SettingsManager,
         mode: WhatsAppConversationMode,
         sender: String
-    ): Boolean {
-        if (sender.isBlank()) return false
-        if (settings.userName.isNotBlank() && normalize(sender) == normalize(settings.userName)) return false
+    ): Boolean = checkSenderEligibilityRejection(context, settings, mode, sender) == null
+
+    internal fun checkSenderEligibilityRejection(
+        context: Context,
+        settings: SettingsManager,
+        mode: WhatsAppConversationMode,
+        sender: String
+    ): String? {
+        if (sender.isBlank()) return "Missing sender display name"
+        if (settings.userName.isNotBlank() && normalize(sender) == normalize(settings.userName)) {
+            return "Sender matches owner display name"
+        }
 
         val blocked = settings.whatsappBlockedContacts
         if (blocked.isNotEmpty() && (ContactResolver.isSenderInSelectedContacts(sender, blocked) ||
                 AutoReplyController.matchesDeviceContactNumber(context, sender, blocked))) {
-            return false
+            return "Sender is in Blocked Contacts"
         }
 
         return when (settings.whatsappAutoReplyScope) {
             "SELECTED" -> {
                 val selected = settings.whatsappSelectedContacts
-                ContactResolver.isSenderInSelectedContacts(sender, selected) ||
+                val ok = ContactResolver.isSenderInSelectedContacts(sender, selected) ||
                     AutoReplyController.matchesDeviceContactNumber(context, sender, selected)
+                if (ok) null else "Sender '$sender' not in Selected whitelist"
             }
             "SAVED_CONTACTS" -> {
                 val deviceContacts = runCatching { ContactResolver.getDeviceContacts(context) }.getOrDefault(emptyList())
-                deviceContacts.any {
+                val ok = deviceContacts.any {
                     ContactResolver.matchesSelectedContact(sender, it.name) ||
                         ContactResolver.matchesSelectedContact(sender, it.phoneNumber)
                 }
+                if (ok) null else "Sender '$sender' not found in Saved Contacts (or missing Contacts permission)"
             }
             "ALL" -> {
-                if (mode == WhatsAppConversationMode.AI_CONVERSATION) settings.whatsappGuestEveryoneConfirmed else true
+                if (mode == WhatsAppConversationMode.AI_CONVERSATION && !settings.whatsappGuestEveryoneConfirmed) {
+                    "Scope is Everyone, but 'Authorize AI Replies to Everyone' is OFF"
+                } else null
             }
-            else -> false
+            else -> "Unknown audience scope '${settings.whatsappAutoReplyScope}'"
         }
+    }
+
+    private suspend fun recordSkipDiagnosticRateLimited(
+        context: Context,
+        ownerKey: String,
+        conversationId: String,
+        packageName: String,
+        senderDisplay: String,
+        modeName: String,
+        status: String,
+        detail: String
+    ) {
+        val now = System.currentTimeMillis()
+        val key = "$conversationId|$status"
+        val prev = lastFailureNoticeMs[key] ?: 0L
+        if (now - prev < FAILURE_NOTICE_COOLDOWN_MS) return
+        lastFailureNoticeMs[key] = now
+        recordDiagnostic(
+            context = context,
+            ownerKey = ownerKey,
+            conversationId = conversationId,
+            packageName = packageName,
+            senderDisplay = senderDisplay,
+            mode = modeName,
+            deliveryStatus = status,
+            modelName = null,
+            latencyMs = 0L,
+            errorDetail = detail
+        )
     }
 
     private suspend fun recordDiagnostic(

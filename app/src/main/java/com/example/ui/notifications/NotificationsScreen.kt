@@ -1,6 +1,12 @@
 package com.example.ui.notifications
 
+import android.content.Intent
+import android.provider.Settings
 import android.widget.Toast
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -32,6 +38,20 @@ fun NotificationsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasNotificationAccess by remember {
+        mutableStateOf(NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName))
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationAccess = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var triggerKeywordInput by remember { mutableStateOf("") }
     var replyMessageInput by remember { mutableStateOf("") }
@@ -121,6 +141,27 @@ fun NotificationsScreen(
                             ConversationModeSection(
                                 mode = uiState.whatsappConversationMode,
                                 onModeChange = { viewModel.setWhatsAppConversationMode(it) }
+                            )
+
+                            Spacer(modifier = Modifier.height(MaxDimensions.spaceSm))
+                            GuestAiReadinessBanner(
+                                hasNotificationAccess = hasNotificationAccess,
+                                isGlobalAutoReplyEnabled = uiState.isAutoReplyEnabled,
+                                isAiMode = uiState.whatsappConversationMode != "FIXED",
+                                mode = uiState.whatsappConversationMode,
+                                scope = uiState.whatsappAutoReplyScope,
+                                selectedContactsEmpty = uiState.selectedContacts.isEmpty(),
+                                hasGeminiApiKey = uiState.hasGeminiApiKey,
+                                aiConsentAccepted = uiState.whatsappGuestAiConsentAccepted,
+                                everyoneConfirmed = uiState.whatsappGuestEveryoneConfirmed,
+                                autoSendEnabled = uiState.isAutoSendWithoutConfirmation,
+                                onGrantNotificationAccess = {
+                                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                },
+                                onEnableGlobalAutoReply = { viewModel.toggleAutoReply(true) },
+                                onAcceptConsent = { viewModel.setGuestAiConsentAccepted(true) },
+                                onConfirmEveryone = { viewModel.setGuestEveryoneConfirmed(true) },
+                                onEnableAutoSend = { viewModel.toggleAutoSendWithoutConfirmation(true) }
                             )
 
                             Spacer(modifier = Modifier.height(MaxDimensions.spaceSm))
@@ -432,6 +473,89 @@ private fun AutoReplyRuleCard(
                         tint = MaxSemanticColors.destructive.copy(alpha = 0.7f),
                         modifier = Modifier.size(18.dp)
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuestAiReadinessBanner(
+    hasNotificationAccess: Boolean,
+    isGlobalAutoReplyEnabled: Boolean,
+    isAiMode: Boolean,
+    mode: String,
+    scope: String,
+    selectedContactsEmpty: Boolean,
+    hasGeminiApiKey: Boolean,
+    aiConsentAccepted: Boolean,
+    everyoneConfirmed: Boolean,
+    autoSendEnabled: Boolean,
+    onGrantNotificationAccess: () -> Unit,
+    onEnableGlobalAutoReply: () -> Unit,
+    onAcceptConsent: () -> Unit,
+    onConfirmEveryone: () -> Unit,
+    onEnableAutoSend: () -> Unit
+) {
+    val blockers = buildList<Pair<String, (() -> Unit)?>> {
+        if (!hasNotificationAccess) {
+            add("Android Notification Access is OFF — tap to enable MAX listener" to onGrantNotificationAccess)
+        }
+        if (!isGlobalAutoReplyEnabled) {
+            add("Global Notification Auto-Reply is OFF — tap to enable" to onEnableGlobalAutoReply)
+        }
+        if (isAiMode && !hasGeminiApiKey) {
+            add("Gemini API key is empty — add it in MAX Settings" to null)
+        }
+        if (isAiMode && !aiConsentAccepted) {
+            add("AI Provider Processing Consent is OFF — tap to allow Gemini replies" to onAcceptConsent)
+        }
+        if (mode == "AI_CONVERSATION" && scope == "ALL" && !everyoneConfirmed) {
+            add("Everyone opt-in is OFF — tap to authorize AI replies to unsaved senders" to onConfirmEveryone)
+        }
+        if (scope == "SELECTED" && selectedContactsEmpty) {
+            add("Scope is Selected, but no whitelisted contacts are added" to null)
+        }
+        if (!autoSendEnabled) {
+            add("Auto-Send is OFF (replies wait for confirmation) — tap to auto-send" to onEnableAutoSend)
+        }
+    }
+
+    val isReady = blockers.isEmpty()
+    val bannerColor = if (isReady) MaxSemanticColors.success else MaxSemanticColors.warning
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(MaxDimensions.radiusMd))
+            .background(bannerColor.copy(alpha = 0.14f))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = if (isReady) "Ready — MAX WhatsApp Auto-Reply is active" else "Action Needed (${blockers.size})",
+            style = MaxType.Caption,
+            fontWeight = FontWeight.Bold,
+            color = bannerColor
+        )
+        blockers.forEach { (message, action) ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "• $message",
+                    style = MaxType.Caption,
+                    color = MaxSemanticColors.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                if (action != null) {
+                    TextButton(
+                        onClick = action,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("Fix", style = MaxType.Caption, fontWeight = FontWeight.Bold, color = MaxSemanticColors.accentCyan)
+                    }
                 }
             }
         }

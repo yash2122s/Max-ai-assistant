@@ -23,6 +23,7 @@ data class NotificationsUiState(
     val whatsappHourlyReplyLimitPerContact: Int = 100,
     val whatsappDailyGuestApiBudget: Int = 500,
     val whatsappPauseOnOwnerReply: Boolean = true,
+    val hasGeminiApiKey: Boolean = false,
     val publicInfo: List<GuestPublicInfoEntity> = emptyList(),
     val guestConversations: List<GuestConversationSummary> = emptyList(),
     val guestDiagnostics: List<GuestReplyDiagnosticEntity> = emptyList(),

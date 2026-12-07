@@ -72,12 +72,16 @@ object WhatsAppNotificationParser {
             styleMessages.forEachIndexed { idx, msg ->
                 val msgText = msg.text?.toString()?.trim().orEmpty()
                 if (msgText.isBlank()) return@forEachIndexed
-                val explicitSender = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    msg.senderPerson?.name?.toString()
-                } else null) ?: msg.sender?.toString()
-                val isSelf = explicitSender.isNullOrBlank() || isSelfSender(explicitSender, selfName)
-                val cleanSender = explicitSender?.trim()?.takeIf { it.isNotBlank() }
-                    ?: if (isSelf) (selfName ?: "You") else title
+                val personObj = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) msg.senderPerson else null
+                val explicitSender = personObj?.name?.toString()?.trim()?.takeIf { it.isNotBlank() }
+                    ?: msg.sender?.toString()?.trim()?.takeIf { it.isNotBlank() }
+                val hasNoSenderObject = personObj == null && msg.sender == null
+                val isSelf = when {
+                    explicitSender != null -> isSelfSender(explicitSender, selfName)
+                    hasNoSenderObject -> styleMessages.size > 1 || title.isBlank() || isSelfSender(title, selfName)
+                    else -> isSelfSender(title, selfName)
+                }
+                val cleanSender = explicitSender ?: if (isSelf) (selfName ?: "You") else title
                 val ts = msg.timestamp.takeIf { it > 0L } ?: sbn.postTime
                 val fp = "${conversationId}|${cleanSender.lowercase()}|$ts|${msgText.hashCode()}|$idx"
                 parsedList.add(

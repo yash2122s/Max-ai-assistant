@@ -180,6 +180,7 @@ class NotificationsViewModel(application: Application) : AndroidViewModel(applic
             whatsappHourlyReplyLimitPerContact = gCfg.hourlyLimit,
             whatsappDailyGuestApiBudget = gCfg.dailyBudget,
             whatsappPauseOnOwnerReply = gCfg.pauseOnOwner,
+            hasGeminiApiKey = settingsManager.geminiApiKey.isNotBlank(),
             publicInfo = gData.first,
             guestConversations = gData.second,
             guestDiagnostics = gData.third,
@@ -206,6 +207,10 @@ class NotificationsViewModel(application: Application) : AndroidViewModel(applic
     fun toggleWhatsAppAutoReply(enabled: Boolean) {
         _isWhatsAppAutoReplyEnabled.value = enabled
         settingsManager.isWhatsAppAutoReplyEnabled = enabled
+        if (enabled && !_isAutoReplyEnabled.value) {
+            _isAutoReplyEnabled.value = true
+            settingsManager.isAutoReplyEnabled = true
+        }
     }
 
     fun toggleAutoSendWithoutConfirmation(enabled: Boolean) {

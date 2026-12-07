@@ -49,6 +49,50 @@ class WhatsAppGuestAiClient(
                 .build()
         }
 
+        private val resolvedModelCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+        private const val MODEL_CACHE_TTL_MS = 30 * 60_000L
+
+        @androidx.annotation.VisibleForTesting
+        fun clearModelCacheForTesting() {
+            resolvedModelCache.clear()
+        }
+
+        internal fun selectRankedGenerateContentModels(modelIds: List<String>): List<String> {
+            val filtered = modelIds.map { it.removePrefix("models/").trim() }
+                .filter { id ->
+                    if (id.isBlank()) return@filter false
+                    val lower = id.lowercase()
+                    !lower.contains("live") &&
+                        !lower.contains("tts") &&
+                        !lower.contains("image") &&
+                        !lower.contains("embedding") &&
+                        !lower.contains("aqa") &&
+                        !lower.contains("imagen") &&
+                        !lower.contains("veo") &&
+                        !lower.contains("gemma") &&
+                        !lower.contains("1.5") &&
+                        !lower.contains("1.0") &&
+                        !lower.contains("learnlm")
+                }
+                .distinct()
+
+            fun rank(id: String): Int {
+                val lower = id.lowercase()
+                return when {
+                    lower.startsWith("gemini-3") && lower.contains("flash") && !lower.contains("lite") -> 0
+                    lower.startsWith("gemini-3") && lower.contains("flash") -> 1
+                    lower == "gemini-2.5-flash" -> 2
+                    lower.startsWith("gemini-2.5-flash") && !lower.contains("lite") -> 3
+                    lower.startsWith("gemini-2.5-flash") -> 4
+                    lower == "gemini-2.0-flash" -> 5
+                    lower.startsWith("gemini-2.0-flash") -> 6
+                    lower.contains("flash") -> 7
+                    else -> 8
+                }
+            }
+            return filtered.sortedWith(compareBy({ rank(it) }, { it.length }, { it }))
+        }
+
         private val BASE_GUEST_SYSTEM_PROMPT = """
             You are MAX, an AI assistant developed by Yaswanth. You are communicating with a guest through WhatsApp.
 
@@ -144,54 +188,113 @@ class WhatsAppGuestAiClient(
         val systemInstruction = buildSystemInstruction(publicInfo, customContactInstruction)
         val payload = buildRequestBody(systemInstruction, history, latestIncomingText).toString()
 
-        val candidates = listOf(
-            UiAgentModels.GEMINI_UI_AGENT_DEFAULT,
-            UiAgentModels.GEMINI_UI_AGENT_FALLBACK
-        ).distinct()
+        val cacheKey = "${baseUrl.trimEnd('/')}|${apiKey.hashCode()}"
+        val cachedModel = resolvedModelCache[cacheKey]?.takeIf {
+            System.currentTimeMillis() - it.second < MODEL_CACHE_TTL_MS
+        }?.first
 
+        val initialCandidates = buildList {
+            if (!cachedModel.isNullOrBlank()) add(cachedModel)
+            add(UiAgentModels.GEMINI_UI_AGENT_DEFAULT)
+            add(UiAgentModels.GEMINI_UI_AGENT_FALLBACK)
+        }.distinct()
+
+        val attempted = linkedSetOf<String>()
         var lastError = "AI request failed."
-        for (model in candidates) {
-            var shouldTryFallbackModel = false
-            for (attempt in 0..1) {
-                val result = executeSingleCall(model, apiKey, payload)
-                if (result.first != null) {
-                    val replyText = result.first!!.trim()
-                    if (replyText.isNotBlank()) {
-                        return@withContext GuestAiResult(
-                            success = true,
-                            replyText = replyText,
+        var sawModelNotFound = false
+
+        suspend fun tryModels(models: List<String>): GuestAiResult? {
+            for (model in models) {
+                if (!attempted.add(model)) continue
+                var shouldTryNextModel = false
+                for (attempt in 0..1) {
+                    val result = executeSingleCall(model, apiKey, payload)
+                    if (result.first != null) {
+                        val replyText = result.first!!.trim()
+                        if (replyText.isNotBlank()) {
+                            resolvedModelCache[cacheKey] = model to System.currentTimeMillis()
+                            return GuestAiResult(
+                                success = true,
+                                replyText = replyText,
+                                modelUsed = model,
+                                latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+                            )
+                        }
+                        lastError = "Empty AI response."
+                        break
+                    }
+                    val code = result.second
+                    lastError = result.third
+                    if (code == 404 || code == 400) {
+                        if (code == 404) sawModelNotFound = true
+                        shouldTryNextModel = true
+                        break
+                    }
+                    if (code == 401 || code == 403) {
+                        return GuestAiResult(
+                            success = false,
                             modelUsed = model,
-                            latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+                            latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
+                            errorDetail = lastError
                         )
                     }
-                    lastError = "Empty AI response."
-                    break
+                    if (attempt == 0) delay(250L)
                 }
-                val code = result.second
-                lastError = result.third
-                if (code == 404 || code == 400) {
-                    shouldTryFallbackModel = true
-                    break
-                }
-                if (code == 401 || code == 403) {
-                    return@withContext GuestAiResult(
-                        success = false,
-                        modelUsed = model,
-                        latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
-                        errorDetail = lastError
-                    )
-                }
-                if (attempt == 0) delay(250L)
+                if (!shouldTryNextModel && models.last() == model) break
             }
-            if (!shouldTryFallbackModel && candidates.last() == model) break
+            return null
+        }
+
+        tryModels(initialCandidates)?.let { return@withContext it }
+
+        if (sawModelNotFound) {
+            val discovered = discoverAvailableGenerateContentModels(apiKey)
+                .filterNot { attempted.contains(it) }
+                .take(4)
+            if (discovered.isNotEmpty()) {
+                Log.i(TAG, "Configured models 404; trying discovered Gemini models: $discovered")
+                tryModels(discovered)?.let { return@withContext it }
+            }
         }
 
         GuestAiResult(
             success = false,
-            modelUsed = candidates.first(),
+            modelUsed = attempted.lastOrNull() ?: UiAgentModels.GEMINI_UI_AGENT_DEFAULT,
             latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
             errorDetail = lastError
         )
+    }
+
+    private fun discoverAvailableGenerateContentModels(apiKey: String): List<String> {
+        val url = "${baseUrl.trimEnd('/')}/models"
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("x-goog-api-key", apiKey)
+            .get()
+            .build()
+        return runCatching {
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use emptyList()
+                val body = response.body?.string().orEmpty()
+                val arr = JSONObject(body).optJSONArray("models") ?: return@use emptyList()
+                val rawIds = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val methods = item.optJSONArray("supportedGenerationMethods") ?: continue
+                    var supportsGenerate = false
+                    for (m in 0 until methods.length()) {
+                        if (methods.optString(m).equals("generateContent", ignoreCase = true)) {
+                            supportsGenerate = true
+                            break
+                        }
+                    }
+                    if (supportsGenerate) {
+                        rawIds.add(item.optString("name", ""))
+                    }
+                }
+                selectRankedGenerateContentModels(rawIds)
+            }
+        }.getOrDefault(emptyList())
     }
 
     /** Returns Triple(replyTextOrNull, httpStatusCode, errorDetail). */

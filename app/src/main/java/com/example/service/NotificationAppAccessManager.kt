@@ -9,7 +9,7 @@ object NotificationAppAccessManager {
 
     fun isAppEnabled(context: Context, packageName: String): Boolean {
         if (packageName.isBlank()) return false
-        val settings = SettingsManager(context)
+        val settings = SettingsManager.getInstance(context)
         val isWhatsApp = packageName.contains("whatsapp", ignoreCase = true)
         val enabled = if (isWhatsApp) {
             settings.isWhatsAppAutoReplyEnabled || settings.isNotificationAppEnabled(packageName)
@@ -25,7 +25,7 @@ object NotificationAppAccessManager {
     }
 
     fun setAppEnabled(context: Context, packageName: String, enabled: Boolean) {
-        val settings = SettingsManager(context)
+        val settings = SettingsManager.getInstance(context)
         settings.setNotificationAppEnabled(packageName, enabled)
         Log.d(TAG, "Updated notification processing state for '$packageName': enabled=$enabled")
     }

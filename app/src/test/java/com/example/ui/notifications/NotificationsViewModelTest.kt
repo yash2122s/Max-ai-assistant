@@ -72,4 +72,16 @@ class NotificationsViewModelTest {
         viewModel.updateContactSearchQuery("Bob")
         viewModel.closeContactPicker()
     }
+
+    @Test
+    fun enablingWhatsAppAutoReply_alsoEnablesGlobalAutoReply() = runTest(testDispatcher) {
+        settingsManager.isAutoReplyEnabled = false
+        settingsManager.isWhatsAppAutoReplyEnabled = false
+        val viewModel = NotificationsViewModel(app)
+
+        viewModel.toggleWhatsAppAutoReply(true)
+
+        assertTrue(settingsManager.isWhatsAppAutoReplyEnabled)
+        assertTrue(settingsManager.isAutoReplyEnabled)
+    }
 }

@@ -273,4 +273,69 @@ class WhatsAppGuestAiTest {
         val reqBody = server.takeRequest().body.readUtf8()
         assertTrue(reqBody.contains("Explain Kotlin"))
     }
+
+    @Test
+    fun configuredModels404TriggersDynamicModelDiscoveryAndCaching() = runBlocking {
+        val ownerKey = MemoryAccountScope.capture().ownerKey
+        // 1: primary 404, 2: secondary 404, 3: GET /v1beta/models, 4: discovered gemini-2.5-flash 200
+        enqueueGeminiReply("", code = 404)
+        enqueueGeminiReply("", code = 404)
+        val modelsJson = """
+            {
+              "models": [
+                {"name":"models/text-embedding-004","supportedGenerationMethods":["embedContent"]},
+                {"name":"models/gemini-2.5-flash-live-preview","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-2.0-flash","supportedGenerationMethods":["generateContent"]}
+              ]
+            }
+        """.trimIndent()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(modelsJson))
+        enqueueGeminiReply("Discovered live model reply")
+
+        val sbn1 = makeSbn(messages = listOf(Triple("Alex", "Hello", 1000L)))
+        GuestConversationCoordinator.handleParsedNotification(context, WhatsAppNotificationParser.parse(ownerKey, sbn1)!!, sbn1)
+        assertEquals(4, server.requestCount)
+        assertTrue(server.takeRequest().path!!.contains(UiAgentModels.GEMINI_UI_AGENT_DEFAULT))
+        assertTrue(server.takeRequest().path!!.contains(UiAgentModels.GEMINI_UI_AGENT_FALLBACK))
+        assertTrue(server.takeRequest().path!!.endsWith("/models"))
+        assertTrue(server.takeRequest().path!!.contains("gemini-2.5-flash:generateContent"))
+
+        // Subsequent message uses cached discovered model directly without 404s
+        enqueueGeminiReply("Cached model reply")
+        val sbn2 = makeSbn(messages = listOf(Triple("Alex", "Second message", 2000L)))
+        GuestConversationCoordinator.handleParsedNotification(context, WhatsAppNotificationParser.parse(ownerKey, sbn2)!!, sbn2)
+        assertEquals(5, server.requestCount)
+        assertTrue(server.takeRequest().path!!.contains("gemini-2.5-flash:generateContent"))
+    }
+
+    @Test
+    fun singleMessageFallbackWithoutMessagingStyleIsTreatedAsGuestNotSelf() = runBlocking {
+        val ownerKey = MemoryAccountScope.capture().ownerKey
+        enqueueGeminiReply("Hi Alex!")
+        val intent = Intent("com.example.WA_REPLY_TEST").setPackage(context.packageName)
+        val pendingIntent = PendingIntent.getBroadcast(
+            context, 991, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        )
+        val action = Notification.Action.Builder(0, "Reply", pendingIntent)
+            .addRemoteInput(RemoteInput.Builder("key_text_reply").setLabel("Reply").build())
+            .build()
+        val notif = Notification.Builder(context, "test")
+            .setContentTitle("Alex")
+            .setContentText("Hi there")
+            .setShortcutId("jid_simple")
+            .addAction(action)
+            .build()
+        val sbn = StatusBarNotification(
+            "com.whatsapp", null, 102, "jid_simple",
+            android.os.Process.myUid(), android.os.Process.myPid(), 0,
+            notif, android.os.Process.myUserHandle(), 1000L
+        )
+        val parsed = requireNotNull(WhatsAppNotificationParser.parse(ownerKey, sbn))
+        assertEquals("Alex", parsed.messages.single().sender)
+        assertFalse(parsed.messages.single().isOutgoingSelf)
+        GuestConversationCoordinator.handleParsedNotification(context, parsed, sbn)
+        assertEquals(1, server.requestCount)
+    }
 }
