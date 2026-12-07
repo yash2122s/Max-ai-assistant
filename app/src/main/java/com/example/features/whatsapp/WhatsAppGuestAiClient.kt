@@ -43,18 +43,23 @@ class WhatsAppGuestAiClient(
 
         private val defaultClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
-                .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
-                .writeTimeout(12, TimeUnit.SECONDS)
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .writeTimeout(8, TimeUnit.SECONDS)
                 .build()
         }
 
         private val resolvedModelCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+        private val unhealthyModelUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
         private const val MODEL_CACHE_TTL_MS = 30 * 60_000L
+        private const val UNHEALTHY_COOLDOWN_MS = 10 * 60_000L
+        private const val PREF_HEALTHY_MODEL = "whatsapp_guest_healthy_model"
+        private const val PREF_HEALTHY_MODEL_TS = "whatsapp_guest_healthy_model_ts"
 
         @androidx.annotation.VisibleForTesting
         fun clearModelCacheForTesting() {
             resolvedModelCache.clear()
+            unhealthyModelUntil.clear()
         }
 
         internal fun selectRankedGenerateContentModels(modelIds: List<String>): List<String> {
@@ -188,71 +193,95 @@ class WhatsAppGuestAiClient(
         val systemInstruction = buildSystemInstruction(publicInfo, customContactInstruction)
         val payload = buildRequestBody(systemInstruction, history, latestIncomingText).toString()
 
+        val now = System.currentTimeMillis()
         val cacheKey = "${baseUrl.trimEnd('/')}|${apiKey.hashCode()}"
+        val prefs = runCatching { context.getSharedPreferences("app_settings", Context.MODE_PRIVATE) }.getOrNull()
+        val persistedHealthy = prefs?.let {
+            val m = it.getString(PREF_HEALTHY_MODEL, null)
+            val ts = it.getLong(PREF_HEALTHY_MODEL_TS, 0L)
+            if (!m.isNullOrBlank() && now - ts < MODEL_CACHE_TTL_MS) m else null
+        }
         val cachedModel = resolvedModelCache[cacheKey]?.takeIf {
-            System.currentTimeMillis() - it.second < MODEL_CACHE_TTL_MS
-        }?.first
+            now - it.second < MODEL_CACHE_TTL_MS
+        }?.first ?: persistedHealthy
 
+        fun isCoolingDown(model: String): Boolean {
+            val until = unhealthyModelUntil["$cacheKey|$model"] ?: return false
+            if (System.currentTimeMillis() >= until) {
+                unhealthyModelUntil.remove("$cacheKey|$model")
+                return false
+            }
+            return true
+        }
+
+        val baseDefaults = listOf(
+            UiAgentModels.GEMINI_UI_AGENT_DEFAULT,
+            UiAgentModels.GEMINI_UI_AGENT_FALLBACK
+        )
         val initialCandidates = buildList {
-            if (!cachedModel.isNullOrBlank()) add(cachedModel)
-            add(UiAgentModels.GEMINI_UI_AGENT_DEFAULT)
-            add(UiAgentModels.GEMINI_UI_AGENT_FALLBACK)
+            if (!cachedModel.isNullOrBlank() && !isCoolingDown(cachedModel)) add(cachedModel)
+            baseDefaults.filterNot(::isCoolingDown).forEach(::add)
+            // Keep defaults as last-resort fallback if every candidate is currently cooling down
+            baseDefaults.forEach(::add)
         }.distinct()
 
         val attempted = linkedSetOf<String>()
         var lastError = "AI request failed."
-        var sawModelNotFound = false
+        var shouldDiscoverFallback = false
 
         suspend fun tryModels(models: List<String>): GuestAiResult? {
             for (model in models) {
                 if (!attempted.add(model)) continue
-                var shouldTryNextModel = false
-                for (attempt in 0..1) {
-                    val result = executeSingleCall(model, apiKey, payload)
-                    if (result.first != null) {
-                        val replyText = result.first!!.trim()
-                        if (replyText.isNotBlank()) {
-                            resolvedModelCache[cacheKey] = model to System.currentTimeMillis()
-                            return GuestAiResult(
-                                success = true,
-                                replyText = replyText,
-                                modelUsed = model,
-                                latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
-                            )
-                        }
-                        lastError = "Empty AI response."
-                        break
-                    }
-                    val code = result.second
-                    lastError = result.third
-                    if (code == 404 || code == 400) {
-                        if (code == 404) sawModelNotFound = true
-                        shouldTryNextModel = true
-                        break
-                    }
-                    if (code == 401 || code == 403) {
+                val result = executeSingleCall(model, apiKey, payload)
+                if (result.first != null) {
+                    val replyText = result.first!!.trim()
+                    if (replyText.isNotBlank()) {
+                        val successTime = System.currentTimeMillis()
+                        resolvedModelCache[cacheKey] = model to successTime
+                        unhealthyModelUntil.remove("$cacheKey|$model")
+                        prefs?.edit()
+                            ?.putString(PREF_HEALTHY_MODEL, model)
+                            ?.putLong(PREF_HEALTHY_MODEL_TS, successTime)
+                            ?.apply()
                         return GuestAiResult(
-                            success = false,
+                            success = true,
+                            replyText = replyText,
                             modelUsed = model,
-                            latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
-                            errorDetail = lastError
+                            latencyMs = (successTime - startMs).coerceAtLeast(0L)
                         )
                     }
-                    if (attempt == 0) delay(250L)
+                    lastError = "Empty AI response."
+                    continue
                 }
-                if (!shouldTryNextModel && models.last() == model) break
+                val code = result.second
+                lastError = result.third
+                if (code == 401 || code == 403) {
+                    return GuestAiResult(
+                        success = false,
+                        modelUsed = model,
+                        latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
+                        errorDetail = lastError
+                    )
+                }
+                // On 404/400/429/503/5xx/network timeout, fail over immediately without wasting 15-40s retrying the same overloaded model
+                if (code == 404 || code == 429 || code >= 500 || code == -1) {
+                    shouldDiscoverFallback = true
+                }
+                if (code == 429 || code >= 500 || code == -1) {
+                    unhealthyModelUntil["$cacheKey|$model"] = System.currentTimeMillis() + UNHEALTHY_COOLDOWN_MS
+                }
             }
             return null
         }
 
         tryModels(initialCandidates)?.let { return@withContext it }
 
-        if (sawModelNotFound) {
+        if (shouldDiscoverFallback) {
             val discovered = discoverAvailableGenerateContentModels(apiKey)
                 .filterNot { attempted.contains(it) }
                 .take(4)
             if (discovered.isNotEmpty()) {
-                Log.i(TAG, "Configured models 404; trying discovered Gemini models: $discovered")
+                Log.i(TAG, "Primary/fallback models unavailable; trying discovered Gemini models: $discovered")
                 tryModels(discovered)?.let { return@withContext it }
             }
         }

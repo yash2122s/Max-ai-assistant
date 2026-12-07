@@ -338,4 +338,26 @@ class WhatsAppGuestAiTest {
         GuestConversationCoordinator.handleParsedNotification(context, parsed, sbn)
         assertEquals(1, server.requestCount)
     }
+
+    @Test
+    fun http503OnPrimaryModelFailsOverImmediatelyAndCachesHealthyModel() = runBlocking {
+        val ownerKey = MemoryAccountScope.capture().ownerKey
+        enqueueGeminiReply("", code = 503)
+        enqueueGeminiReply("Fast fallback reply")
+
+        val sbn1 = makeSbn(messages = listOf(Triple("Alex", "Hey!", 1000L)))
+        GuestConversationCoordinator.handleParsedNotification(context, WhatsAppNotificationParser.parse(ownerKey, sbn1)!!, sbn1)
+
+        // Must fail over immediately without retrying the 503 primary model
+        assertEquals(2, server.requestCount)
+        assertTrue(server.takeRequest().path!!.contains(UiAgentModels.GEMINI_UI_AGENT_DEFAULT))
+        assertTrue(server.takeRequest().path!!.contains(UiAgentModels.GEMINI_UI_AGENT_FALLBACK))
+
+        // Next turn uses healthy cached fallback directly
+        enqueueGeminiReply("Second fast reply")
+        val sbn2 = makeSbn(messages = listOf(Triple("Alex", "How are you?", 2000L)))
+        GuestConversationCoordinator.handleParsedNotification(context, WhatsAppNotificationParser.parse(ownerKey, sbn2)!!, sbn2)
+        assertEquals(3, server.requestCount)
+        assertTrue(server.takeRequest().path!!.contains(UiAgentModels.GEMINI_UI_AGENT_FALLBACK))
+    }
 }
