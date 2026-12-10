@@ -439,4 +439,39 @@ class WhatsAppGuestAiTest {
         assertEquals(1, safetyRes.modelAttempts)
         assertEquals(1, server.requestCount)
     }
+
+    @Test
+    fun ownerSummaryToolReadsGuestConversationsAndRespectsContactFilter() = runBlocking {
+        val ownerKey = MemoryAccountScope.capture().ownerKey
+        enqueueGeminiReply("Sure, I'll let Yaswanth know!")
+        enqueueGeminiReply("Python is great for automation.")
+
+        val sbn1 = makeSbn(shortcutId = "jid_chinnu", key = "k_chinnu", sender = "Chinnu", messages = listOf(Triple("Chinnu", "Send me the PDF", 1000L)))
+        val sbn2 = makeSbn(shortcutId = "jid_ravi", key = "k_ravi", sender = "Ravi", messages = listOf(Triple("Ravi", "Explain Python", 2000L)))
+        GuestConversationCoordinator.handleParsedNotification(context, WhatsAppNotificationParser.parse(ownerKey, sbn1)!!, sbn1)
+        GuestConversationCoordinator.handleParsedNotification(context, WhatsAppNotificationParser.parse(ownerKey, sbn2)!!, sbn2)
+
+        val tool = WhatsAppGuestSummaryTool()
+        val allReq = com.example.automation.engine.ExecutionRequest(
+            action = "GET_WHATSAPP_GUEST_CHATS",
+            arguments = com.google.gson.JsonObject()
+        )
+        val allRes = tool.execute(context, allReq)
+        val allMsg = allRes.message.orEmpty()
+        assertTrue(allRes.success)
+        assertTrue(allMsg.contains("Chinnu"))
+        assertTrue(allMsg.contains("Ravi"))
+        assertTrue(allMsg.contains("Send me the PDF"))
+
+        val filteredArgs = com.google.gson.JsonObject().apply { addProperty("contact", "Chinnu") }
+        val filteredReq = com.example.automation.engine.ExecutionRequest(
+            action = "GET_WHATSAPP_GUEST_CHATS",
+            arguments = filteredArgs
+        )
+        val filteredRes = tool.execute(context, filteredReq)
+        val filteredMsg = filteredRes.message.orEmpty()
+        assertTrue(filteredRes.success)
+        assertTrue(filteredMsg.contains("Chinnu"))
+        assertFalse(filteredMsg.contains("Ravi"))
+    }
 }

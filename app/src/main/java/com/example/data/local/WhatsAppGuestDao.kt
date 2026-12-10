@@ -52,6 +52,20 @@ interface WhatsAppGuestDao {
     """)
     fun observeConversations(ownerKey: String): Flow<List<GuestConversationSummary>>
 
+    @Query("""
+        SELECT conversationId, MAX(packageName) AS packageName, MAX(senderDisplay) AS senderDisplay,
+               MAX(timestamp) AS lastTimestamp, COUNT(*) AS messageCount
+        FROM guest_messages
+        WHERE ownerKey = :ownerKey AND timestamp >= :sinceMs
+        GROUP BY conversationId
+        ORDER BY lastTimestamp DESC
+        LIMIT :limit
+    """)
+    suspend fun getRecentConversationsSince(ownerKey: String, sinceMs: Long, limit: Int = 20): List<GuestConversationSummary>
+
+    @Query("SELECT * FROM guest_reply_diagnostics WHERE ownerKey = :ownerKey ORDER BY timestamp DESC, id DESC LIMIT :limit")
+    suspend fun getRecentDiagnostics(ownerKey: String, limit: Int = 20): List<GuestReplyDiagnosticEntity>
+
     @Query("DELETE FROM guest_messages WHERE ownerKey = :ownerKey AND conversationId = :conversationId")
     suspend fun clearConversation(ownerKey: String, conversationId: String)
 

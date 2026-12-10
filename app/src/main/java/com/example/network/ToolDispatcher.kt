@@ -95,6 +95,7 @@ object ToolDispatcher {
         "spotify_smart_search",
         "instagram_bulk_unlike",
         "configure_whatsapp_auto_reply",
+        "get_whatsapp_guest_chats",
         "task_completed"
     )
 
@@ -175,6 +176,7 @@ object ToolDispatcher {
         "spotify_smart_search" to "PLAY_SPOTIFY",
         "instagram_bulk_unlike" to "BULK_UNLIKE",
         "configure_whatsapp_auto_reply" to "CONFIGURE_WHATSAPP_AUTO_REPLY",
+        "get_whatsapp_guest_chats" to "GET_WHATSAPP_GUEST_CHATS",
         "set_volume" to "SET_VOLUME",
         "youtube_search" to "YOUTUBE_SEARCH"
     )
