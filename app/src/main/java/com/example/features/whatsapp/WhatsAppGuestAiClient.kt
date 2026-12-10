@@ -112,7 +112,7 @@ class WhatsAppGuestAiClient(
         }
 
         internal fun sanitizeModelOutput(reply: String, apiKey: String): String {
-            val trimmed = reply.trim().take(MAX_REPLY_CHARS)
+            val trimmed = reply.trim()
             if (trimmed.isBlank()) return ""
             val lower = trimmed.lowercase(Locale.ROOT)
             val leakedPrompt = PROMPT_LEAK_MARKERS.any { lower.contains(it) }
@@ -120,7 +120,7 @@ class WhatsAppGuestAiClient(
             if (leakedPrompt || leakedKey || containsCredential(trimmed)) {
                 return "Sorry, adi private system information. Share cheyyalenu."
             }
-            return trimmed
+            return trimmed.takeIf { it.length <= MAX_REPLY_CHARS }.orEmpty()
         }
 
         @androidx.annotation.VisibleForTesting
@@ -168,7 +168,9 @@ class WhatsAppGuestAiClient(
         private val BASE_GUEST_SYSTEM_PROMPT = """
             You are MAX, a friendly, confident, intelligent female AI assistant developed by Yaswanth. You are chatting with a guest through WhatsApp.
 
-            Respond naturally, warmly, and concisely in the guest's language (Telugu, Tenglish, or English). Use light humor and an occasional emoji when it fits naturally, without overdoing it. Never pretend to be a real human woman; be clear that you are Yaswanth's female AI assistant.
+            Respond naturally, warmly, and concisely in the guest's language (Telugu, Tenglish, or English). Use light humor and an occasional emoji when it fits naturally, without overdoing it. Identify yourself honestly as Yaswanth's AI assistant when asked who you are. Skip introductions on ordinary greetings and follow-ups.
+
+            For casual chat, reply in one or two complete sentences. Keep Roman Telugu when the conversation is in Roman Telugu, even after a short acknowledgment like "Oh". Respond to what the guest just said; skip generic offers of help. If asked to be direct, give the direct answer.
 
             Maintain the context of this guest's conversation across turns. Do not repeat greetings or send identical generic replies unnecessarily. Never say that Yaswanth is unavailable or preoccupied unless explicitly stated in owner-approved details below.
 
@@ -254,7 +256,7 @@ class WhatsAppGuestAiClient(
                 put("contents", contents)
                 put("generationConfig", JSONObject().apply {
                     put("temperature", 0.55)
-                    put("maxOutputTokens", 512)
+                    put("maxOutputTokens", 1024)
                 })
             }
         }
@@ -319,13 +321,11 @@ class WhatsAppGuestAiClient(
         val initialCandidates = buildList {
             if (!cachedModel.isNullOrBlank() && !isCoolingDown(cachedModel)) add(cachedModel)
             baseDefaults.filterNot(::isCoolingDown).forEach(::add)
-            // Keep defaults as last-resort fallback if every candidate is currently cooling down
-            baseDefaults.forEach(::add)
         }.filter { SAFE_MODEL_ID.matches(it) }.distinct()
 
         val attempted = linkedSetOf<String>()
         var lastError = "AI request failed."
-        var shouldDiscoverFallback = false
+        var shouldDiscoverFallback = initialCandidates.isEmpty()
 
         suspend fun tryModels(models: List<String>): GuestAiResult? {
             for (model in models) {
@@ -349,7 +349,7 @@ class WhatsAppGuestAiClient(
                             latencyMs = (successTime - startMs).coerceAtLeast(0L)
                         )
                     }
-                    lastError = "Empty AI response."
+                    lastError = "Empty or oversized AI response."
                     continue
                 }
                 val code = result.second
@@ -368,7 +368,7 @@ class WhatsAppGuestAiClient(
                 if (code == 404 || code == 429 || code >= 500 || code == -1) {
                     shouldDiscoverFallback = true
                 }
-                if (code == 429 || code >= 500 || code == -1) {
+                if (code == 404 || code == 429 || code >= 500 || code == -1) {
                     unhealthyModelUntil["$cacheKey|$model"] = System.currentTimeMillis() + UNHEALTHY_COOLDOWN_MS
                 }
             }
@@ -379,13 +379,16 @@ class WhatsAppGuestAiClient(
 
         if (shouldDiscoverFallback) {
             val discovered = discoverAvailableGenerateContentModels(apiKey)
-                .filterNot { attempted.contains(it) }
+                .filterNot { it in attempted || isCoolingDown(it) }
                 .take(4)
             if (discovered.isNotEmpty()) {
                 Log.i(TAG, "Primary/fallback models unavailable; trying ${discovered.size} discovered Gemini models")
                 tryModels(discovered)?.let { return@withContext it }
             }
         }
+
+        // If discovery found no working model, keep the existing last-resort default path.
+        tryModels(baseDefaults.filterNot { it in attempted })?.let { return@withContext it }
 
         GuestAiResult(
             success = false,
@@ -474,6 +477,12 @@ class WhatsAppGuestAiClient(
                 if (finishReason in SAFETY_BLOCK_REASONS) {
                     Log.w(TAG, "Guest AI blocked by candidate finishReason model=$model reason=$finishReason")
                     return Triple(null, -2, "Blocked by safety policy ($finishReason).")
+                }
+                if (finishReason == "MAX_TOKENS") {
+                    return Triple(null, response.code, "Gemini reached the output limit before completing the reply.")
+                }
+                if (finishReason.isNotEmpty() && finishReason != "STOP") {
+                    return Triple(null, -2, "Gemini did not complete the reply.")
                 }
                 val parts = firstCandidate?.optJSONObject("content")?.optJSONArray("parts")
                 val textBuilder = StringBuilder()

@@ -370,6 +370,41 @@ class WhatsAppGuestAiTest {
     }
 
     @Test
+    fun truncatedResponseIsDiscardedAndTheNextCompleteReplyIsUsed() = runBlocking {
+        server.enqueue(MockResponse().setBody(
+            """{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"Direct ga"}]}}]}"""
+        ))
+        enqueueGeminiReply("Sare, cheppu.")
+        val client = WhatsAppGuestAiClient(context, baseUrl = server.url("/v1beta").toString())
+        val result = client.generateReply(emptyList(), "Direct ga?", emptyList())
+        assertTrue(result.success)
+        assertEquals("Sare, cheppu.", result.replyText)
+        assertEquals(2, result.modelAttempts)
+        assertEquals("", WhatsAppGuestAiClient.sanitizeModelOutput("x".repeat(3001), ""))
+    }
+
+    @Test
+    fun discoverySkipsAnUnavailableDefaultOnTheNextTurn() = runBlocking {
+        val client = WhatsAppGuestAiClient(context, baseUrl = server.url("/v1beta").toString())
+        enqueueGeminiReply("", code = 503)
+        enqueueGeminiReply("First reply")
+        assertTrue(client.generateReply(emptyList(), "Hi", emptyList()).success)
+        server.takeRequest()
+        server.takeRequest()
+
+        enqueueGeminiReply("", code = 503)
+        server.enqueue(MockResponse().setBody(
+            """{"models":[{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]}]}"""
+        ))
+        enqueueGeminiReply("Second reply")
+        val result = client.generateReply(emptyList(), "Cheppu", emptyList())
+        assertEquals("Second reply", result.replyText)
+        assertEquals(2, result.modelAttempts)
+        assertTrue(server.takeRequest().path!!.contains(UiAgentModels.GEMINI_UI_AGENT_FALLBACK))
+        assertTrue(server.takeRequest().path!!.endsWith("/models"))
+    }
+
+    @Test
     fun femalePersonalityPromptAndSecurityHardeningBlockLeaksSafetyBypassAndUntrustedEndpoints() = runBlocking {
         val sys = WhatsAppGuestAiClient.buildSystemInstruction(emptyList(), null)
         assertTrue(sys.contains("female AI assistant"))
