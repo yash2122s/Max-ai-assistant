@@ -368,4 +368,40 @@ class WhatsAppGuestAiTest {
         assertTrue(server.takeRequest().path!!.contains(UiAgentModels.GEMINI_UI_AGENT_FALLBACK))
         assertTrue(diagnostics.first().first().errorDetail.orEmpty().contains("Model attempts 1"))
     }
+
+    @Test
+    fun femalePersonalityPromptAndSecurityHardeningBlockLeaksSafetyBypassAndUntrustedEndpoints() = runBlocking {
+        val sys = WhatsAppGuestAiClient.buildSystemInstruction(emptyList(), null)
+        assertTrue(sys.contains("female AI assistant"))
+        assertFalse(sys.contains("I am currently busy"))
+
+        val untrusted = WhatsAppGuestAiClient(context, baseUrl = "https://untrusted.example.com/v1beta")
+        val untrustedRes = untrusted.generateReply(emptyList(), "Hi", emptyList())
+        assertFalse(untrustedRes.success)
+        assertEquals("Untrusted AI endpoint.", untrustedRes.errorDetail)
+
+        val leakedKey = "AIzaSyD1234567890123456789012345678901"
+        val cleanedReq = WhatsAppGuestAiClient.buildRequestBody(
+            sys,
+            emptyList(),
+            "My api_key=secret1234 and $leakedKey"
+        ).toString()
+        assertFalse(cleanedReq.contains("secret1234"))
+        assertFalse(cleanedReq.contains(leakedKey))
+
+        val filteredOut = WhatsAppGuestAiClient.sanitizeModelOutput("Here is key: $leakedKey", leakedKey)
+        assertFalse(filteredOut.contains(leakedKey))
+        assertTrue(filteredOut.contains("private system information"))
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"finishReason":"SAFETY","content":{"parts":[]}}]}"""
+            )
+        )
+        val client = WhatsAppGuestAiClient(context, baseUrl = server.url("/v1beta").toString())
+        val safetyRes = client.generateReply(emptyList(), "Blocked input", emptyList())
+        assertFalse(safetyRes.success)
+        assertEquals(1, safetyRes.modelAttempts)
+        assertEquals(1, server.requestCount)
+    }
 }
