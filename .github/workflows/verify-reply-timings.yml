@@ -1,0 +1,22 @@
+name: Verify WhatsApp reply timings
+on:
+  push:
+    branches: [verify/whatsapp-reply-timings]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android platform
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36.1"'
+      - name: Verify the guest reply path
+        run: bash gradlew -Dorg.gradle.java.home="$JAVA_HOME" :app:testDebugUnitTest --tests com.example.features.whatsapp.WhatsAppGuestAiTest :app:assembleDebug --console=plain
