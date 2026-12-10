@@ -23,7 +23,8 @@ data class GuestAiResult(
     val replyText: String = "",
     val modelUsed: String = UiAgentModels.GEMINI_UI_AGENT_DEFAULT,
     val latencyMs: Long = 0L,
-    val errorDetail: String? = null
+    val errorDetail: String? = null,
+    val modelAttempts: Int = 0
 )
 
 /**
@@ -245,6 +246,7 @@ class WhatsAppGuestAiClient(
                             ?.apply()
                         return GuestAiResult(
                             success = true,
+                            modelAttempts = attempted.size,
                             replyText = replyText,
                             modelUsed = model,
                             latencyMs = (successTime - startMs).coerceAtLeast(0L)
@@ -260,7 +262,8 @@ class WhatsAppGuestAiClient(
                         success = false,
                         modelUsed = model,
                         latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
-                        errorDetail = lastError
+                        errorDetail = lastError,
+                        modelAttempts = attempted.size
                     )
                 }
                 // On 404/400/429/503/5xx/network timeout, fail over immediately without wasting 15-40s retrying the same overloaded model
@@ -290,7 +293,8 @@ class WhatsAppGuestAiClient(
             success = false,
             modelUsed = attempted.lastOrNull() ?: UiAgentModels.GEMINI_UI_AGENT_DEFAULT,
             latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
-            errorDetail = lastError
+            errorDetail = lastError,
+            modelAttempts = attempted.size
         )
     }
 

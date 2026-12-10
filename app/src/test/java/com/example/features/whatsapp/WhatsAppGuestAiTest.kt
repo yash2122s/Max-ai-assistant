@@ -16,6 +16,7 @@ import com.example.data.preferences.SettingsManager
 import com.example.data.repository.JarvisRepository
 import com.example.memory.account.MemoryAccountScope
 import com.example.network.model.UiAgentModels
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -353,11 +354,18 @@ class WhatsAppGuestAiTest {
         assertTrue(server.takeRequest().path!!.contains(UiAgentModels.GEMINI_UI_AGENT_DEFAULT))
         assertTrue(server.takeRequest().path!!.contains(UiAgentModels.GEMINI_UI_AGENT_FALLBACK))
 
+        val diagnostics = AppDatabase.getDatabase(context).whatsAppGuestDao().observeDiagnostics(ownerKey)
+        val fallbackDetail = requireNotNull(diagnostics.first().first().errorDetail)
+        assertTrue(fallbackDetail.contains("Model attempts 2"))
+        assertTrue(fallbackDetail.contains("Submit "))
+        assertTrue(fallbackDetail.contains("Total "))
+
         // Next turn uses healthy cached fallback directly
         enqueueGeminiReply("Second fast reply")
         val sbn2 = makeSbn(messages = listOf(Triple("Alex", "How are you?", 2000L)))
         GuestConversationCoordinator.handleParsedNotification(context, WhatsAppNotificationParser.parse(ownerKey, sbn2)!!, sbn2)
         assertEquals(3, server.requestCount)
         assertTrue(server.takeRequest().path!!.contains(UiAgentModels.GEMINI_UI_AGENT_FALLBACK))
+        assertTrue(diagnostics.first().first().errorDetail.orEmpty().contains("Model attempts 1"))
     }
 }

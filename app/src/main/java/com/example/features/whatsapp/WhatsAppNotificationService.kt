@@ -1,6 +1,6 @@
 package com.example.features.whatsapp
 
-import android.app.Notification
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -50,6 +50,7 @@ open class WhatsAppNotificationService : NotificationListenerService() {
 
     @Suppress("DEPRECATION")
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        val receivedAtMs = SystemClock.elapsedRealtime()
         if (sbn == null) return
         val pkg = sbn.packageName ?: return
 
@@ -91,7 +92,8 @@ open class WhatsAppNotificationService : NotificationListenerService() {
                 GuestConversationCoordinator.handleParsedNotification(
                     context = applicationContext,
                     parsed = parsed,
-                    sbn = sbn
+                    sbn = sbn,
+                    receivedAtMs = receivedAtMs
                 )
             } catch (e: Exception) {
                 Log.e("WhatsAppNotifService", "Error in GuestConversationCoordinator", e)

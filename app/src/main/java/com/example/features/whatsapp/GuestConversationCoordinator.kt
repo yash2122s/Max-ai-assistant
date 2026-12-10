@@ -1,6 +1,7 @@
 package com.example.features.whatsapp
 
 import android.content.Context
+import android.os.SystemClock
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import com.example.automation.contact.ContactResolver
@@ -53,7 +54,24 @@ object GuestConversationCoordinator {
     private val globalAiSemaphore = Semaphore(4)
     private val conversationLocks = ConcurrentHashMap<String, Mutex>()
     private val latestSbnByConv = ConcurrentHashMap<String, StatusBarNotification>()
-    private val pendingBatchTexts = ConcurrentHashMap<String, MutableList<ParsedWhatsAppMessage>>()
+    private data class QueuedMessage(val message: ParsedWhatsAppMessage, val receivedAtMs: Long)
+
+    private data class ReplyTiming(
+        val receivedAtMs: Long,
+        val aiStartedAtMs: Long,
+        val aiFinishedAtMs: Long,
+        val attempts: Int
+    ) {
+        fun detail(finishedAtMs: Long, finalStage: String? = null): String = buildString {
+            append("Before AI ${aiStartedAtMs - receivedAtMs} ms")
+            append(" · AI ${aiFinishedAtMs - aiStartedAtMs} ms")
+            append(" · Model attempts $attempts")
+            if (finalStage != null) append(" · $finalStage ${finishedAtMs - aiFinishedAtMs} ms")
+            append(" · Total ${finishedAtMs - receivedAtMs} ms")
+        }
+    }
+
+    private val pendingBatchTexts = ConcurrentHashMap<String, MutableList<QueuedMessage>>()
     private val pendingBatchJobs = ConcurrentHashMap<String, Job>()
 
     private val seenMessageFingerprints = object : LinkedHashMap<String, Long>(256, 0.75f, true) {
@@ -102,7 +120,8 @@ object GuestConversationCoordinator {
     suspend fun handleParsedNotification(
         context: Context,
         parsed: ParsedWhatsAppNotification,
-        sbn: StatusBarNotification
+        sbn: StatusBarNotification,
+        receivedAtMs: Long = SystemClock.elapsedRealtime()
     ) {
         val settings = SettingsManager.getInstance(context)
         if (!settings.isWhatsAppAutoReplyEnabled) {
@@ -185,7 +204,7 @@ object GuestConversationCoordinator {
 
         latestSbnByConv[parsed.conversationId] = sbn
         val queue = pendingBatchTexts.computeIfAbsent(parsed.conversationId) { mutableListOf() }
-        synchronized(queue) { queue.addAll(freshIncoming) }
+        synchronized(queue) { freshIncoming.mapTo(queue) { QueuedMessage(it, receivedAtMs) } }
 
         val batchDelayMs = settings.whatsappBatchDelaySeconds * 1000L
         if (batchDelayMs <= 0L) {
@@ -221,7 +240,7 @@ object GuestConversationCoordinator {
 
             val settings = SettingsManager.getInstance(context)
             val sbn = latestSbnByConv[conversationId] ?: return@withLock
-            val combinedText = batch.joinToString("\n") { it.text }.trim()
+            val combinedText = batch.joinToString("\n") { it.message.text }.trim()
             if (combinedText.isBlank()) return@withLock
 
             val db = AppDatabase.getDatabase(context)
@@ -247,7 +266,7 @@ object GuestConversationCoordinator {
                             senderDisplay = senderDisplay,
                             role = "guest",
                             text = combinedText,
-                            messageFingerprint = batch.last().fingerprint,
+                            messageFingerprint = batch.last().message.fingerprint,
                             timestamp = now,
                             expiresAt = expiresAt
                         )
@@ -301,12 +320,19 @@ object GuestConversationCoordinator {
             val customInstruction = settings.getGuestCustomInstruction(senderDisplay)
                 .ifBlank { settings.getGuestCustomInstruction(conversationId) }
 
-            val aiResult = globalAiSemaphore.withPermit {
-                aiClientFactory(context).generateReply(
+            val (aiResult, timing) = globalAiSemaphore.withPermit {
+                val startedAtMs = SystemClock.elapsedRealtime()
+                val result = aiClientFactory(context).generateReply(
                     history = historyBefore,
                     latestIncomingText = combinedText,
                     publicInfo = publicInfo,
                     customContactInstruction = customInstruction
+                )
+                result to ReplyTiming(
+                    receivedAtMs = batch.minOf { it.receivedAtMs },
+                    aiStartedAtMs = startedAtMs,
+                    aiFinishedAtMs = SystemClock.elapsedRealtime(),
+                    attempts = result.modelAttempts
                 )
             }
 
@@ -318,14 +344,14 @@ object GuestConversationCoordinator {
                 recordDiagnostic(
                     context, ownerKey, conversationId, packageName, senderDisplay,
                     mode.name, "AI_FAILED", aiResult.modelUsed, aiResult.latencyMs,
-                    aiResult.errorDetail ?: "AI generation failed"
+                    (aiResult.errorDetail ?: "AI generation failed") + "\n" + timing.detail(timing.aiFinishedAtMs)
                 )
                 return@withLock
             }
 
             deliverGuestReply(
                 context, sbn, ownerKey, conversationId, packageName, senderDisplay,
-                mode.name, aiResult.replyText, aiResult.modelUsed, aiResult.latencyMs, expiresAt, settings
+                mode.name, aiResult.replyText, aiResult.modelUsed, aiResult.latencyMs, expiresAt, settings, timing
             )
         }
     }
@@ -342,7 +368,8 @@ object GuestConversationCoordinator {
         modelUsed: String,
         latencyMs: Long,
         expiresAt: Long,
-        settings: SettingsManager
+        settings: SettingsManager,
+        timing: ReplyTiming? = null
     ) {
         if (!settings.isAutoSendWithoutConfirmation) {
             AutoReplyController.proposeConfirmationFromGuestAi(
@@ -354,7 +381,8 @@ object GuestConversationCoordinator {
             )
             recordDiagnostic(
                 context, ownerKey, conversationId, packageName, senderDisplay,
-                modeName, "AWAITING_OWNER_CONFIRMATION", modelUsed, latencyMs, null
+                modeName, "AWAITING_OWNER_CONFIRMATION", modelUsed, latencyMs,
+                timing?.detail(SystemClock.elapsedRealtime(), "Prepare confirmation")
             )
             return
         }
@@ -373,11 +401,14 @@ object GuestConversationCoordinator {
             text = replyText
         )
 
+        val timingDetail = timing?.detail(SystemClock.elapsedRealtime(), "Submit")
+
         if (!outcome.submitted) {
             synchronized(selfSentSignatures) { selfSentSignatures.remove(selfKey) }
             recordDiagnostic(
                 context, ownerKey, conversationId, packageName, senderDisplay,
-                modeName, outcome.status.name, modelUsed, latencyMs, outcome.detail
+                modeName, outcome.status.name, modelUsed, latencyMs,
+                listOfNotNull(outcome.detail, timingDetail).joinToString("\n").ifEmpty { null }
             )
             return
         }
@@ -403,7 +434,7 @@ object GuestConversationCoordinator {
         }
         recordDiagnostic(
             context, ownerKey, conversationId, packageName, senderDisplay,
-            modeName, outcome.status.name, modelUsed, latencyMs, null
+            modeName, outcome.status.name, modelUsed, latencyMs, timingDetail
         )
     }
 
